@@ -108,8 +108,9 @@ class LetterTests(unittest.TestCase):
             # (the day's proposals, whether the subject says 대응 필요, the subject's last words, the hero line)
             ([proposal("variable-rate", 3, shown=25)], False, "할 일 없음", "오늘 새로 실행하실 일은 없습니다"),
             ([proposal("prepayment", 2, shown=1)], False, "제안 1건", "이번 달 제안: prepayment 요약"),
+            # A waiting decision is not the hero's line (user review 2026-11-22): its card and the subject ask.
             ([proposal("prepayment", 1, shown=22), proposal("refinance", 2, shown=9)], False, "결정 요청 2건",
-             "결정을 기다립니다: prepayment 요약"),
+             "오늘 새로 실행하실 일은 없습니다"),
             ([proposal("prepayment", 1, shown=22), proposal("refinance", 1)], True, "새 제안 1건",
              "⚡ 금주 핵심 액션: refinance 요약"),
             ([proposal("prepayment", 1, shown=22, due=year_end), proposal("refinance", 1)], True, "12/15까지 1건",
@@ -122,6 +123,7 @@ class LetterTests(unittest.TestCase):
                 self.assertEqual("대응 필요" in subject, act, subject)
                 self.assertNotIn("안정", subject)           # A quiet day does not announce itself.
                 self.assertIn(hero, html)
+                self.assertNotIn("결정을 기다립니다", html)
                 self.assertNotIn("번째 보고", html)        # The count of deliveries is said only on a decision request.
         # Another area presses on this day's letter only by a deadline within days, and the letter says where.
         data = self.letter("rates", [proposal("variable-rate", 3, shown=25)])

@@ -27,7 +27,7 @@ from typing import Any
 
 from smith.fmt import josa, particle
 from smith.fmt import short_won as _short
-from smith import editions, korean, pension, pension_chart, picks, principles, proposals, stress, tax
+from smith import editions, home_news, korean, pension, pension_chart, picks, principles, proposals, stress, tax
 from smith.holdings import STANCES
 from smith.proposals import DUE_SOON_DAYS, ELSEWHERE_DUE_DAYS, RULE_LABELS, STALE_AFTER, Proposal, Track, urgency
 from smith.realestate import MIN_BASIS
@@ -606,6 +606,7 @@ def _render_edition(data: dict[str, Any], edition: editions.Edition) -> tuple[st
         "macro": lambda: _macro(sectors["macro"]), "macro_brief": lambda: _macro(sectors["macro"], compact=True),
         "real_estate": lambda: _real_estate(sectors["real_estate"], data.get("figures") or {}),
         "lease_plan": lambda: _lease_plan(data), "move_targets": lambda: _move_targets(data),
+        "home_news": lambda: _home_news(data),
         "debt": lambda: _debt(sectors["debt"], advice.get("refinance"), sectors["macro"].get("policy")),
         "tax": lambda: _tax(advice, data, True), "holding_tax": lambda: _holding_tax(data),
         "pension": lambda: _pension(sectors["pension_insurance"], advice.get("insurance_review")),
@@ -636,6 +637,8 @@ def _render_edition(data: dict[str, Any], edition: editions.Edition) -> tuple[st
         # The requests ask for what the ledger lacks, answered by the client who keeps it; the spouse's replies are not
         # answered (§42.3), so that letter does not list them.
         renderers["requests"] = lambda: ""
+    # What is new since the theme's last letter comes before both layouts' groups (the property day's home news, §52).
+    bands += [_band(CANVAS, part, border=True) for part in (renderers[name]() for name in edition.lead) if part]
     if edition.personal:
         bands += _split_bands(data, edition, renderers, advice, story)
     else:
@@ -1006,9 +1009,11 @@ def _pressing(data: dict[str, Any]) -> dict[str, list[Proposal]]:
 
 def _action(data: dict[str, Any], status: str) -> str:
     """The hero's one line (report design §20, §45): what to do this week when something presses (a deadline, a new
-    act-now proposal), the decision Smith is waiting for when the same action has been said many times, this month's
-    proposal otherwise; or which report explains another area's deadline. Empty when the day only confirms what is
-    kept as it is: the header then says there is nothing new to do. Never the system reasons."""
+    act-now proposal), this month's proposal otherwise; or which report explains another area's deadline. Empty when
+    the day only confirms what is kept as it is: the header then says there is nothing new to do. Never the system
+    reasons. A decision Smith waits for is not named here (user review 2026-11-22: "결정을 기다립니다: 보증금 매도
+    대금 반환·일정 확정(2028.02)" on every letter; a plan tied to a loose goal is not decided on a given day): its card
+    and the subject still ask, and its deadline brings it back up as "due"."""
     pressing = _pressing(data)
     urgent = pressing["due"] + pressing["new"]
     if urgent:
@@ -1016,8 +1021,6 @@ def _action(data: dict[str, Any], status: str) -> str:
     elsewhere = [editions.home(k) for k in (data.get("advice") or {}).get("household_urgent", [])]
     if status == "act" and any(elsewhere):
         return "⚡ " + " · ".join(dict.fromkeys(e.label for e in elsewhere if e)) + " 보고의 기한이 가까운 제안 확인"
-    if pressing["decide"]:
-        return f"결정을 기다립니다: {pressing['decide'][0].headline or pressing['decide'][0].title}"
     actions = [p for p in pressing[""] if p.priority <= 2]
     return f"이번 달 제안: {actions[0].headline or actions[0].title}" if actions else ""
 
@@ -2742,8 +2745,8 @@ def _peer_chart(peers: dict[str, Any] | None) -> str:
 
 
 def _spending(room: dict[str, Any] | None, split: dict[str, Any] | None = None) -> str:
-    """Guilt-free spending room (report design §16.3): the surplus, what the reserve and contractual payments
-    take every month, the room on that basis, and the smaller room when the planned goals are kept too.
+    """Where the month's surplus goes (report design §16.3, §51): the surplus, what the reserve and contractual
+    payments take every month, the standing transfer recommended first and what is left to spend after it.
     First the month's balance of fixed costs and discretionary spending (§18.6). Nothing when an input is
     unknown (the proposals say so)."""
     balance = ""
@@ -3326,6 +3329,113 @@ def _real_estate(estate: dict[str, Any], figures: dict[str, Any] | None = None) 
                           f"{p['market']['trades_12m']}건"] for p in market])
     note = escape(f"{len(props)}채 · 기준: {basis}")
     return _section("부동산·주거", lead, bars + table, note=_stale_note(note, estate) if market else note)
+
+
+NEWS_LISTED = 5   # New trades listed one by one per home; the rest are counted (a large complex files many a week).
+
+
+def _home_news(data: dict[str, Any]) -> str:
+    """The property day's first card (report design §52, FR-64): per home and move-target complex, the trades and
+    jeonse contracts newly filed and the trades newly cancelled since the last property letter, then the official
+    prices that moved; one line for the places with nothing new. Always open: it is the part of the letter that is
+    new. A failed refresh is said here, never read as "nothing new"; so is a complex whose new deals could not be
+    told apart yet or only from a day inside the window."""
+    news = data.get("home_news")
+    if not news or not (news["places"] or news["official"]):
+        return ""
+    since = news["since"]
+    scope = f"지난 부동산 레터({since:%m/%d}) 이후" if since else f"최근 {news['days']}일 동안"
+    estate = {"deals_stale": news["stale"]}
+    line = f"font-size:15px;line-height:1.65;color:{BODY};margin:4px 0"
+    parts = [_place_news(place, line) for place in news["places"] if not home_news.quiet(place)]
+    unread = set(news.get("untracked") or [])
+    calm = ", ".join(escape(place["label"]) for place in news["places"]
+                     if home_news.quiet(place) and place["label"] not in unread)
+    if calm:
+        said = ("실거래를 새로 받지 못해 새 거래가 있었는지 확인하지 못했습니다." if _deals_stale(estate)
+                else "새로 신고된 거래가 없습니다.")
+        parts.append(f'<div style="{line};margin-top:12px"><b style="font-weight:700;color:{INK}">{calm}</b> · {said}</div>')
+    if unread:
+        names = ", ".join(escape(label) for label in sorted(unread))
+        parts.append(f'<div style="{line};margin-top:12px"><b style="font-weight:700;color:{INK}">{names}</b> · 실거래를 '
+                     f'아직 한 번도 받지 못해, 새 거래는 다음 레터부터 가려냅니다.</div>')
+    parts += [f'<div style="{line};margin-top:12px">{text}</div>' for text in _official_news(news)]
+    note = "실거래는 계약 후 30일 안에 신고되므로 계약일은 최대 한 달 전일 수 있습니다. 같은 단지·같은 면적의 거래만 셉니다."
+    started = news.get("tracked_from")
+    if started:
+        note = f"새 거래는 {started:%m/%d}부터 가려내기 시작해, 그 전에 신고된 거래는 여기에 없을 수 있습니다. " + note
+    foot = f'<div style="font-size:13px;line-height:1.6;color:{MUTED};margin-top:12px">{_stale_note(escape(note), estate)}</div>'
+    return (f'<tr><td>{_heading("지난 레터 이후 달라진 것", size=22)}'
+            f'<div style="font-size:14px;line-height:1.6;color:{BODY};margin:0 0 6px">{escape(scope)} 새로 신고된 실거래와 '
+            f'바뀐 공시가격입니다.</div>{"".join(parts)}{foot}</td></tr>')
+
+
+def _place_news(place: dict[str, Any], line: str) -> str:
+    """One home's or target complex's new deals: the count and price range of the new trades against the median
+    of the six months before them, the newest ones one by one, then the jeonse contracts and the cancellations."""
+    def deal(entry: dict[str, Any]) -> str:
+        floor = f" · {escape(entry['floor'])}층" if entry["floor"] else ""
+        return (f"{entry['deal_date']:%m/%d} 계약 {_short(entry['price'])}{floor}"
+                + (f" · {entry['count']}건" if entry["count"] > 1 else ""))
+
+    def span(entries: list[dict[str, Any]]) -> str:
+        low, high = min(e["price"] for e in entries), max(e["price"] for e in entries)
+        return _short(low) if low == high else f"{_short(low)}~{_short(high)}"
+
+    strong = f"font-weight:700;color:{INK}"
+    tag = f' {_pill("목표 단지")}' if place["target"] else ""
+    rows = [f'<div style="font-size:16px;line-height:1.5;{strong};margin:14px 0 2px">{escape(place["label"])}{tag}</div>']
+    trades = place["trades"]
+    if trades:
+        median, basis = place["prior_median"], place["prior_basis"]
+        against = ("" if median is None else f" · 그 전 6개월 중간값 {_short(median)}({basis}건"
+                   + ("" if basis >= MIN_BASIS else ", 거래가 적어 참고용") + ")")
+        rows.append(f'<div style="{line}"><b style="{strong}">매매 {sum(t["count"] for t in trades)}건</b> · '
+                    f'{span(trades)}{against}</div>')
+        for trade in trades[:NEWS_LISTED]:
+            moved = trade["vs_prior"]
+            versus = ("" if moved is None else
+                      f' <span style="color:{UP if moved > 0 else DOWN if moved < 0 else BODY};font-weight:600">'
+                      f'{_delta_pct(moved)}</span>')
+            rows.append(f'<div style="{line};padding-left:10px">· {deal(trade)}{versus}</div>')
+        if len(trades) > NEWS_LISTED:
+            rest = sum(t["count"] for t in trades[NEWS_LISTED:])
+            rows.append(f'<div style="{line};padding-left:10px">· 그 밖에 {rest}건</div>')
+    jeonse, monthly = place["jeonse"], place["monthly_rents"]
+    if jeonse or monthly:
+        said = []
+        if jeonse:
+            renewed = sum(j["count"] for j in jeonse if j["contract_type"] == "갱신")
+            said.append(f'<b style="{strong}">전세 {sum(j["count"] for j in jeonse)}건</b> · {span(jeonse)}'
+                        + (f"(갱신 {renewed}건)" if renewed else ""))
+        if monthly:
+            said.append(f"월세 {monthly}건")
+        rows.append(f'<div style="{line}">{" · ".join(said)}</div>')
+    for gone in place["cancelled"]:
+        rows.append(f'<div style="{line}"><b style="{strong}">해제 {gone["count"]}건</b> · {deal(gone)} 거래의 취소가 '
+                    f'신고됐습니다(시세 계산에서 뺍니다).</div>')
+    return "".join(rows)
+
+
+def _official_news(news: dict[str, Any]) -> list[str]:
+    """The official prices that moved, as HTML lines: a new year's price against the year before, a price adjusted
+    within the year, or one read for the first time; then what the change alone does to the year's holding tax."""
+    lines = []
+    for item in news["official"]:
+        label, now = escape(item["label"]), f"<b>{_short(item['price'])}</b>"
+        old, old_year = item["earlier_price"], item["earlier_year"]
+        if old is None:
+            lines.append(f"<b>{label}</b> · {item['year']}년 공시가격 {now}(같은 면적 {item['units']}세대 중간값)을 새로 읽었습니다.")
+            continue
+        moved = _delta_pct(item["price"] / old - 1) if old else "-"
+        lines.append(f"<b>{label}</b> · 공시가격 {old_year}년 {_short(old)} → {item['year']}년 {now}({moved})"
+                     if old_year != item["year"] else
+                     f"<b>{label}</b> · {item['year']}년 공시가격 조정 {_short(old)} → {now}({moved})")
+    taxes = news["holding_tax"]
+    if taxes:
+        lines.append(f"공시가격 변화만으로 올해 보유세 예상은 {_short(taxes['before'])} → <b>{_short(taxes['after'])}</b>"
+                     f"({_signed_short(taxes['after'] - taxes['before'])})입니다(올해 세법 기준).")
+    return lines
 
 
 def _move_targets(data: dict[str, Any]) -> str:

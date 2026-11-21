@@ -93,9 +93,11 @@ def sync(db: Path, config_path: Path, *, months: int = 13) -> int:
         return 1
     # Deals of complexes no longer configured (a property sold, a target dropped) are removed with the sync.
     refs = set(properties) | {realestate.target_ref(key) for key in targets}
+    seen_at = datetime.now(timezone.utc)
     with closing(ledger.connect(db)) as conn:
-        stored = ledger.replace_deals(conn, deals, months=fetched, properties=refs,
-                                      fetched_at=datetime.now(timezone.utc))
+        stored = ledger.replace_deals(conn, deals, months=fetched, properties=refs, fetched_at=seen_at)
+        # What this sync saw for the first time (FR-64): counts only, for the scheduled run's log.
+        fresh = ledger.deal_news(conn, after=seen_at - timedelta(microseconds=1), until=seen_at)
     # The lot numbers the official-price lookup asks by (FR-53), from the same records; kept beside the ledger.
     from smith import official_price
     try:
@@ -103,7 +105,8 @@ def sync(db: Path, config_path: Path, *, months: int = 13) -> int:
     except OSError:
         print("Warning: could not keep the lot numbers for the official-price lookup.")
     _record(db, now, "success")
-    print(f"Real-estate sync: {len(deals)} matching deal(s), {stored} row(s) stored")
+    print(f"Real-estate sync: {len(deals)} matching deal(s), {stored} row(s) stored, "
+          f"{sum(n['reported'] for n in fresh)} newly filed, {sum(n['cancelled'] for n in fresh)} newly cancelled")
     return 0
 
 

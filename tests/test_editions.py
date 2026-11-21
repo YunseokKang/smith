@@ -4,6 +4,7 @@ import tempfile
 import unittest
 from contextlib import closing
 from datetime import date, datetime, timezone
+from decimal import Decimal
 from pathlib import Path
 
 from smith import editions, ledger, narrative, research
@@ -63,6 +64,47 @@ class EditionTests(unittest.TestCase):
     def data(self, kind):
         with closing(ledger.connect_read_only(self.db)) as conn:
             return build_report(conn, as_of=AT, known_at=AT, baseline=None, kind=kind)
+
+    def test_the_property_letter_opens_with_what_is_new_about_the_home(self):
+        # FR-64 (user request 2026-11-21): a new trade moved the median without a word; the letter now names it.
+        from datetime import timedelta
+        from smith import report_html
+
+        def deal(day, price, kind="trade"):
+            return {"property_ref": "home", "kind": kind, "deal_date": day, "area": "59.94", "price": price,
+                    "monthly_rent": "0", "floor": "7", "contract_type": None, "cancelled": False}
+        months = {("home", kind, month) for kind in ("trade", "rent") for month in ("202608", "202609")}
+        known = [deal("2026-08-20", "1400000000"), deal("2026-09-01", "1500000000")]
+        with closing(ledger.connect(self.db)) as conn:
+            ledger.replace_deals(conn, known, months=months, properties={"home"}, fetched_at=AT - timedelta(days=3))
+            ledger.replace_deals(conn, known + [deal("2026-09-20", "1600000000"), deal("2026-09-22", "700000000", "rent")],
+                                 months=months, properties={"home"}, fetched_at=AT - timedelta(hours=1))
+        page = render(self.data("property"))[1]
+        # The baseline was taken inside the window (three days ago): the card says from when it can tell.
+        for text in ("지난 레터 이후 달라진 것", "최근 7일 동안", "매매 1건", "09/20 계약 16.0억 원 · 7층", "+10.3%", "전세 1건",
+                     "새 거래는 09/29부터 가려내기 시작해"):
+            self.assertIn(text, page)
+        self.assertLess(page.index("지난 레터 이후 달라진 것"), page.index("부동산·주거"))   # Before every group.
+        self.assertNotIn("지난 레터 이후 달라진 것", render(self.data("markets"))[1])
+        # A week with nothing new says so in one line; a failed refresh is never read as "nothing new".
+        with closing(ledger.connect_read_only(self.db)) as conn:
+            later = build_report(conn, as_of=AT + timedelta(days=8), known_at=AT + timedelta(days=8), baseline=None,
+                                 kind="property")
+        self.assertEqual([place["trades"] for place in later["home_news"]["places"]], [[]])
+        quiet = render(later)[1]
+        self.assertIn("새로 신고된 거래가 없습니다", quiet)
+        self.assertNotIn("가려내기 시작해", quiet)                       # The baseline is older than this window.
+        never = {**later, "home_news": {**later["home_news"], "untracked": [later["home_news"]["places"][0]["label"]]}}
+        self.assertIn("아직 한 번도 받지 못해", report_html._home_news(never))
+        self.assertNotIn("새로 신고된 거래가 없습니다", report_html._home_news(never))
+        later["home_news"]["stale"] = {"last_success_on": date(2026, 10, 1), "last_failure_on": date(2026, 10, 9), "error": "x"}
+        later["home_news"]["official"] = [{"label": "집", "year": 2027, "price": Decimal(770_000_000), "units": 12,
+                                           "earlier_year": 2026, "earlier_price": Decimal(700_000_000)}]
+        later["home_news"]["holding_tax"] = {"before": Decimal(1_200_000), "after": Decimal(1_350_000)}
+        card = report_html._home_news(later)
+        for text in ("확인하지 못했습니다", "실거래가 새로 받지 못함 · 10/01에 받은 값", "공시가격 2026년 7.0억 원 → 2027년",
+                     "+10.0%", "+15만 원"):
+            self.assertIn(text, card)
 
     def test_every_proposal_rule_has_one_home_day(self):
         from smith import proposals

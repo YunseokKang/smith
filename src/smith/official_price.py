@@ -35,6 +35,8 @@ PAGE_ROWS = 1000
 MAX_PAGES = 30   # 30,000 rows: a lot of a 5,678-unit complex answered 11,356 rows for 2026 (two per unit).
 _TIMEOUT_SECONDS = 20
 
+_PARTS = ("lots", "prices", "history", "attempts")
+
 Getter = Callable[[str], tuple[int, bytes]]
 
 
@@ -187,14 +189,16 @@ def median_for(rows: list[dict[str, Any]], *, area: Decimal, year: int) -> tuple
 
 def load(folder: Path) -> dict[str, Any]:
     """The stored prices, lot numbers and read attempts: {"lots": {ref: pnu}, "prices": {ref: {year, price, units,
-    read_at}}, "attempts": {year: {at, outcomes}}}."""
+    read_at}}, "history": {ref: [{year, price, units, at}, ...]}, "attempts": {year: {at, outcomes}}}. `history` is
+    every value a ref's price has had, oldest first, with when it became that (`at` None: held before FR-64 kept
+    the time), so a letter can say what moved since the one before it and a rebuilt letter says what it said."""
     try:
         found = json.loads((folder / STORE).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         found = {}
     if not isinstance(found, dict):
         found = {}
-    return {name: found.get(name) if isinstance(found.get(name), dict) else {} for name in ("lots", "prices", "attempts")}
+    return {name: found.get(name) if isinstance(found.get(name), dict) else {} for name in _PARTS}
 
 
 def store_for(conn: Any) -> dict[str, Any]:
@@ -202,9 +206,9 @@ def store_for(conn: Any) -> dict[str, Any]:
     try:
         rows = conn.execute("PRAGMA database_list").fetchall()
     except sqlite3.Error:
-        return {"lots": {}, "prices": {}}
+        return {name: {} for name in _PARTS}
     path = next((row[2] for row in rows if row[1] == "main"), "")
-    return load(Path(path).parent) if path else {"lots": {}, "prices": {}}
+    return load(Path(path).parent) if path else {name: {} for name in _PARTS}
 
 
 def save(folder: Path, store: dict[str, Any]) -> None:
@@ -245,7 +249,9 @@ def price_of(store: dict[str, Any], ref: str, year: int) -> tuple[Decimal | None
 def sync(folder: Path, specs: dict[str, dict[str, Any]], api_key: str, *, year: int, now: datetime,
          domain: str | None = None, get: Getter = urllib_get) -> dict[str, str]:
     """Read `year`'s price of every ref with a known lot number and store it. Returns ref -> outcome ("ok",
-    "no-lot", or an error code); a failed ref keeps whatever was stored before. The calls run outside the lock."""
+    "no-lot", or an error code); a failed ref keeps whatever was stored before. The calls run outside the lock.
+    A read that changes a ref's year or price adds the new value to its history (FR-64); a read of the same value
+    only renews `read_at`."""
     lots = load(folder)["lots"]
     outcomes, found = {}, {}
     for ref, spec in specs.items():
@@ -265,13 +271,60 @@ def sync(folder: Path, specs: dict[str, dict[str, Any]], api_key: str, *, year: 
         found[ref] = {"year": year, "price": str(price), "units": units, "read_at": now.isoformat(), "pnu": lot}
         outcomes[ref] = "ok"
     with _updating(folder) as store:
-        store["prices"].update(found)
+        for ref, entry in found.items():
+            history = store["history"].get(ref)
+            history = store["history"][ref] = history if isinstance(history, list) else []
+            old = store["prices"].get(ref)
+            if not history and isinstance(old, dict):
+                # A price read before the history was kept: known from an unknown time, so never news itself.
+                history.append({"year": old.get("year"), "price": old.get("price"), "units": old.get("units"), "at": None})
+            if not history or (history[-1].get("year"), str(history[-1].get("price"))) != (entry["year"], entry["price"]):
+                history.append({"year": year, "price": entry["price"], "units": units_of(entry), "at": now.isoformat()})
+            store["prices"][ref] = entry
         store["attempts"][str(year)] = {"at": now.isoformat(), "outcomes": outcomes}
     return outcomes
 
 
+def units_of(entry: dict[str, Any]) -> int:
+    try:
+        return int(entry.get("units") or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def changes(store: dict[str, Any], *, after: datetime, until: datetime) -> dict[str, dict[str, Any]]:
+    """The refs whose official price at `until` is not the one they had at `after`: ref -> {year, price, units,
+    earlier_year, earlier_price}, the earlier pair None for a ref first read inside the window. The two ends are
+    compared, so several changes in one window read as one (Codex review 2026-11-21: the last step alone understated
+    the move), and a window that ends before a later change still says what it said."""
+    found = {}
+    for ref, history in (store.get("history") or {}).items():
+        before, at_end = None, None
+        for row in history if isinstance(history, list) else []:
+            try:
+                at = None if row["at"] is None else datetime.fromisoformat(row["at"])
+                value = (int(row["year"]), Decimal(str(row["price"])), units_of(row))
+            except (InvalidOperation, KeyError, TypeError, ValueError):
+                continue
+            if at is not None and at.tzinfo is None:
+                continue
+            if at is None or at <= after:
+                before = value
+            if at is None or at <= until:
+                at_end = value
+        if at_end is None or (before is not None and before[:2] == at_end[:2]):
+            continue
+        found[ref] = {"year": at_end[0], "price": at_end[1], "units": at_end[2],
+                      "earlier_year": None if before is None else before[0],
+                      "earlier_price": None if before is None else before[1]}
+    return found
+
+
 # The year's prices are announced at the end of April (2026: 30 April); the scheduled run reads them from 1 May.
 PUBLISHED = (5, 1)
+# Objections are taken for a month and answered by the end of June (2026: filed until 29 May, answered by 26 June,
+# MOLIT press release of 2026-04-29), so a price read before July is read once more from 1 July (FR-64).
+REVISED = (7, 1)
 RETRY_SOON = timedelta(days=1)    # After a call that failed for a passing reason.
 RETRY_LATER = timedelta(days=7)   # After an answer that will not change by itself (no lot yet, no same-area unit).
 _FINAL = ("ok", "no-lot", "no-same-area", "no-key")
@@ -279,22 +332,39 @@ _FINAL = ("ok", "no-lot", "no-same-area", "no-key")
 
 def due(folder: Path, specs: dict[str, dict[str, Any]], *, today: date, now: datetime) -> bool:
     """Whether the scheduled run should read `today.year`'s prices: from 1 May, while a configured ref with a known
-    lot number has no price for the year; again a day after a passing failure or a week after any other attempt."""
+    lot number has no price for the year; again a day after a passing failure or a week after any other attempt.
+    From 1 July the year is read once more for the prices adjusted after objections: while a price of the year was
+    last read before that day. A run without the key does not count as that read (Codex review 2026-11-21)."""
     if (today.month, today.day) < PUBLISHED:
         return False
     store = load(folder)
     missing = [ref for ref in specs if store["lots"].get(ref) and price_of(store, ref, today.year)[0] is None]
-    if not missing:
-        return False
     attempt = store["attempts"].get(str(today.year))
-    if not isinstance(attempt, dict):
-        return True
     try:
         last = datetime.fromisoformat(attempt["at"])
     except (KeyError, TypeError, ValueError):
+        last = None
+    passing = last is not None and any(outcome not in _FINAL for outcome in (attempt.get("outcomes") or {}).values())
+    revised = datetime(today.year, *REVISED, tzinfo=now.tzinfo)
+    recheck = now >= revised and any(store["lots"].get(ref) and _read_before(store, ref, today.year, revised)
+                                     for ref in specs)
+    if not missing and not recheck:
+        return False
+    if last is None:
         return True
-    passing = any(outcome not in _FINAL for outcome in (attempt.get("outcomes") or {}).values())
     return now - last > (RETRY_SOON if passing else RETRY_LATER)
+
+
+def _read_before(store: dict[str, Any], ref: str, year: int, moment: datetime) -> bool:
+    """Whether `ref` has a price for `year` that was last read before `moment` (an unreadable time counts as before)."""
+    entry = store["prices"].get(ref)
+    if not isinstance(entry, dict) or entry.get("year") != year:
+        return False
+    try:
+        read = datetime.fromisoformat(entry["read_at"])
+    except (KeyError, TypeError, ValueError):
+        return True
+    return (read if read.tzinfo is not None else read.replace(tzinfo=moment.tzinfo)) < moment
 
 
 def record_no_key(folder: Path, *, year: int, now: datetime) -> None:

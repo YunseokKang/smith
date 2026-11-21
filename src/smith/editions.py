@@ -54,6 +54,9 @@ class Edition:
     # Proposals the reader has not decided after STALE_AFTER deliveries shrink to one "결정 대기" line; they open again
     # when their figures move or a deadline nears (report design §51).
     compact_pending: bool = False
+    # Cards right under the hero in either layout, before the groups: what is new since the theme's last letter (the
+    # property day's home news, report design §52).
+    lead: tuple[str, ...] = ()
 
 
 EDITIONS: dict[str, Edition] = {e.key: e for e in (
@@ -108,7 +111,8 @@ EDITIONS: dict[str, Edition] = {e.key: e for e in (
             "room and the tax moves, conditionally.", opening=("move_targets",),
             personal=("my_real_estate",), household=("move_targets", "lease_plan"),
             household_label="부동산",
-            reference=("real_estate",)),   # The two homes' valuations: they move with a new official trade, not weekly.
+            reference=("real_estate",),    # The two homes' valuations: they move with a new official trade, not weekly.
+            lead=("home_news",)),          # So the new trades themselves open the letter (FR-64).
     Edition("rates", "금리·대출",
             "rates", ("debt", "macro"), ("prepayment", "variable-rate", "refinance"),
             ("mortgage", "rates", "household_policy"), False, False,

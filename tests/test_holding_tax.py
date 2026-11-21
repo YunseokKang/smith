@@ -292,6 +292,57 @@ class OfficialPriceTests(unittest.TestCase):
         self.assertTrue(official_price.due(self.folder, specs, today=day(2028, 5, 10), now=may.replace(year=2028) + timedelta(days=8)))
 
 
+    def test_a_changed_price_keeps_the_one_it_replaced_and_july_reads_once_more(self):
+        # FR-64: the property letter says when an official price moved, and the prices adjusted after objections
+        # (answered by the end of June) are read once from 1 July.
+        from datetime import date as day, datetime, timedelta, timezone
+        specs = {"h1": {"exclusive_area_m2": 59.9}}
+        official_price.remember_lots(self.folder, [{"property_ref": "h1", "deal_date": "2026-05-01",
+                                                    "pnu": "1111018700100600000"}])
+
+        def read(year, now, price):
+            get = (lambda url: (503, b"")) if price is None else self.page([self.unit("59.9", price, year=year)])
+            official_price.sync(self.folder, specs, "k", year=year, now=now, get=get)
+            return official_price.changes(official_price.load(self.folder), after=now - timedelta(hours=1), until=now)
+
+        nov = datetime(2026, 11, 15, tzinfo=timezone.utc)
+        self.assertEqual(read(2026, nov, 700_000_000)["h1"]["earlier_price"], None)      # A first read has no earlier.
+        self.assertEqual(read(2026, nov + timedelta(days=1), 700_000_000), {})             # The same value is not news.
+        may = datetime(2027, 5, 2, tzinfo=timezone.utc)
+        moved = read(2027, may, 770_000_000)["h1"]
+        self.assertEqual((moved["earlier_year"], moved["earlier_price"], moved["year"], moved["price"]),
+                         (2026, Decimal(700_000_000), 2027, Decimal(770_000_000)))
+        self.assertFalse(official_price.due(self.folder, specs, today=day(2027, 6, 15), now=may + timedelta(days=44)))
+        july = datetime(2027, 7, 2, tzinfo=timezone.utc)
+        self.assertTrue(official_price.due(self.folder, specs, today=day(2027, 7, 2), now=july))
+        # A passing failure keeps the price and is tried again the next day; the adjusted price is then news.
+        self.assertEqual(read(2027, july, None), {})
+        self.assertFalse(official_price.due(self.folder, specs, today=day(2027, 7, 2), now=july + timedelta(hours=20)))
+        self.assertTrue(official_price.due(self.folder, specs, today=day(2027, 7, 3), now=july + timedelta(hours=25)))
+        # A run without the key is not that read: asked again a week later (Codex review 2026-11-21).
+        official_price.record_no_key(self.folder, year=2027, now=july + timedelta(hours=25))
+        self.assertFalse(official_price.due(self.folder, specs, today=day(2027, 7, 5), now=july + timedelta(days=3)))
+        self.assertTrue(official_price.due(self.folder, specs, today=day(2027, 7, 11), now=july + timedelta(days=9)))
+        adjusted = read(2027, july + timedelta(days=9), 760_000_000)["h1"]
+        self.assertEqual((adjusted["earlier_year"], adjusted["earlier_price"], adjusted["price"]),
+                         (2027, Decimal(770_000_000), Decimal(760_000_000)))
+        self.assertFalse(official_price.due(self.folder, specs, today=day(2027, 8, 1), now=july + timedelta(days=30)))
+        # A window is compared end to end (Codex review 2026-11-21: 7.0 → 7.7 → 7.6 read as a fall of 0.1), and one
+        # that ends before the later change still says what it said.
+        store = official_price.load(self.folder)
+        whole = official_price.changes(store, after=may - timedelta(days=1), until=july + timedelta(days=10))["h1"]
+        self.assertEqual((whole["earlier_price"], whole["price"]), (Decimal(700_000_000), Decimal(760_000_000)))
+        first = official_price.changes(store, after=may - timedelta(days=1), until=may + timedelta(days=1))["h1"]
+        self.assertEqual((first["earlier_price"], first["price"]), (Decimal(700_000_000), Decimal(770_000_000)))
+        # A price stored before the history was kept is the earlier value of its first change, never news itself.
+        official_price.save(self.folder, {"lots": store["lots"], "attempts": {}, "prices": {"h1": {
+            "year": 2026, "price": "700000000", "units": 1, "read_at": nov.isoformat()}}})
+        self.assertEqual(official_price.changes(official_price.load(self.folder), after=nov - timedelta(days=1), until=may), {})
+        self.assertEqual(read(2027, may, 770_000_000)["h1"]["earlier_price"], Decimal(700_000_000))
+        self.assertEqual(official_price.changes(official_price.load(self.folder), after=nov - timedelta(days=1),
+                                                until=nov + timedelta(days=1)), {})
+
+
 class AssessmentDayTests(unittest.TestCase):
     """Codex review 2026-11-15: a home sold in July still owes the year's tax; the report read only today's homes."""
 

@@ -26,7 +26,7 @@ from smith.records import (
 logger = logging.getLogger(__name__)
 _END_OF_TIME = datetime.max.replace(tzinfo=timezone.utc)
 
-SCHEMA_VERSION = 22
+SCHEMA_VERSION = 24
 _V1 = (
     """CREATE TABLE imports (
         import_id TEXT PRIMARY KEY,
@@ -418,8 +418,54 @@ _V21 = ("ALTER TABLE daily_runs ADD COLUMN product TEXT NOT NULL DEFAULT 'daily'
 # v22: a counsel thread (FR-49) starts with the client's own mail, not one Smith sent, so the question row carries its
 # product: `counsel_threads` finds those threads again for the replies that continue them.
 _V22 = ("ALTER TABLE mail_questions ADD COLUMN product TEXT NOT NULL DEFAULT 'report'",)
+# v23: which official deals are new since a letter (FR-64). `property_deals` is replaced month by month on every sync
+# and keeps no trace of when a deal first appeared, so each sync also writes what it saw for the first time: one row
+# per increase in a deal's filings (`reported`) or cancellations (`cancelled`). The sums per deal are the most ever
+# seen, so a record that drops out of one answer and comes back is not news twice. `baseline` rows are what was
+# already there when a complex was first read (or a month older than any read before): never news.
+# `property_deal_coverage` is the oldest month ever read per complex, which tells the two apart even for a complex
+# with no deal at all. Deals stored before this version are the baseline.
+_V23 = (
+    """CREATE TABLE property_deal_sightings (
+        id INTEGER PRIMARY KEY,
+        seen_at TEXT NOT NULL,
+        property_ref TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('trade', 'rent')),
+        deal_date TEXT NOT NULL,
+        area TEXT NOT NULL,
+        price TEXT NOT NULL,
+        monthly_rent TEXT NOT NULL,
+        floor TEXT NOT NULL,
+        contract_type TEXT,
+        reported INTEGER NOT NULL,
+        cancelled INTEGER NOT NULL,
+        baseline INTEGER NOT NULL
+    )""",
+    "CREATE INDEX property_deal_sightings_seen ON property_deal_sightings (seen_at)",
+    """CREATE TABLE property_deal_coverage (
+        property_ref TEXT PRIMARY KEY,
+        from_month TEXT NOT NULL
+    )""",
+    """INSERT INTO property_deal_sightings (seen_at, property_ref, kind, deal_date, area, price, monthly_rent, floor,
+        contract_type, reported, cancelled, baseline)
+        SELECT fetched_at, property_ref, kind, deal_date, area, price, monthly_rent, floor, contract_type,
+        active_count + cancelled_count, cancelled_count, 1 FROM property_deals""",
+    "INSERT INTO property_deal_coverage SELECT property_ref, min(month) FROM property_deals GROUP BY property_ref",
+)
+# v24: when each complex's baseline was taken (`since`), before which nothing can be called new: the first letter
+# after v23 would have said "no new deal since the last letter" about days it had no way to see. A step of its own
+# because the scheduled task (every 15 minutes, on the working tree) had already moved the ledger to v23 the evening
+# it was written (2026-11-21). The baseline rows carry the time of the sync they came from.
+_V24 = (
+    "ALTER TABLE property_deal_coverage ADD COLUMN since TEXT",
+    """UPDATE property_deal_coverage SET since = COALESCE(
+        (SELECT max(seen_at) FROM property_deal_sightings AS s
+         WHERE s.property_ref = property_deal_coverage.property_ref AND s.baseline = 1),
+        (SELECT max(seen_at) FROM property_deal_sightings WHERE baseline = 1))""",
+)
 _MIGRATIONS = {1: _V1, 2: _V2, 3: _V3, 4: _V4, 5: _V5, 6: _V6, 7: _V7, 8: _V8, 9: _V9, 10: _V10, 11: _V11, 12: _V12,
-               13: _V13, 14: _V14, 15: _V15, 16: _V16, 17: _V17, 18: _V18, 19: _V19, 20: _V20, 21: _V21, 22: _V22}
+               13: _V13, 14: _V14, 15: _V15, 16: _V16, 17: _V17, 18: _V18, 19: _V19, 20: _V20, 21: _V21, 22: _V22,
+               23: _V23, 24: _V24}
 _COLUMNS = ("record_id, revision, kind, owner_id, source, status, change_type, corrects_revision, "
             "reason, effective_at, recorded_at, import_id, fields")
 
@@ -1134,6 +1180,7 @@ def replace_deals(conn: sqlite3.Connection, deals: list[dict[str, Any]], *, mont
     """Make the stored deals match one sync exactly: every fetched (property, kind, YYYYMM) is replaced
     as a whole, and properties no longer configured are removed. Identical deals are counted (active and
     cancelled separately), so the result does not depend on the order the API lists them in.
+    What this sync saw for the first time is kept as sightings (`deal_news` reads them, FR-64).
     Returns the number of stored rows after the sync."""
     grouped: dict[tuple, dict[str, Any]] = {}
     for deal in deals:
@@ -1147,17 +1194,65 @@ def replace_deals(conn: sqlite3.Connection, deals: list[dict[str, Any]], *, mont
         for ref, kind, month in months:
             conn.execute("DELETE FROM property_deals WHERE property_ref = ? AND kind = ? AND month = ?", (ref, kind, month))
         placeholders = ", ".join("?" for _ in properties) or "''"
-        conn.execute(f"DELETE FROM property_deals WHERE property_ref NOT IN ({placeholders})", tuple(properties))
+        for table in ("property_deals", "property_deal_sightings", "property_deal_coverage"):
+            conn.execute(f"DELETE FROM {table} WHERE property_ref NOT IN ({placeholders})", tuple(properties))
         for row in grouped.values():
             conn.execute(f"INSERT INTO property_deals ({', '.join(_DEAL_COLUMNS)}, fetched_at) VALUES "
                          f"({', '.join('?' for _ in _DEAL_COLUMNS)}, ?)",
                          (*(row[c] for c in _DEAL_COLUMNS), _db_time(fetched_at)))
+        _record_sightings(conn, list(grouped.values()), months=months, seen_at=fetched_at)
         stored = conn.execute("SELECT count(*) FROM property_deals").fetchone()[0]
     except BaseException:
         conn.execute("ROLLBACK")
         raise
     conn.execute("COMMIT")
     return stored
+
+
+def _record_sightings(conn: sqlite3.Connection, rows: list[dict[str, Any]], *, months: set[tuple[str, str, str]],
+                      seen_at: datetime) -> None:
+    """Write what a sync saw beyond the most ever seen of each deal, inside the sync's transaction. A complex read
+    for the first time, and a month older than any read before for it, are the baseline and not news."""
+    covered = dict(conn.execute("SELECT property_ref, from_month FROM property_deal_coverage").fetchall())
+    width = len(_DEAL_KEY)
+    seen = {tuple(row[:width]): (row[width], row[width + 1]) for row in conn.execute(
+        f"SELECT {', '.join(_DEAL_KEY)}, sum(reported), sum(cancelled) FROM property_deal_sightings "
+        f"GROUP BY {', '.join(_DEAL_KEY)}").fetchall()}
+    for row in rows:
+        key = tuple(row[c] for c in _DEAL_KEY)
+        total, cancelled = seen.get(key, (0, 0))
+        reported = max(0, row["active_count"] + row["cancelled_count"] - total)
+        newly_cancelled = max(0, row["cancelled_count"] - cancelled)
+        if not reported and not newly_cancelled:
+            continue
+        first = covered.get(row["property_ref"])
+        baseline = first is None or row["month"] < first
+        conn.execute(f"INSERT INTO property_deal_sightings (seen_at, {', '.join(_DEAL_KEY)}, contract_type, reported, "
+                     f"cancelled, baseline) VALUES (?, {', '.join('?' for _ in _DEAL_KEY)}, ?, ?, ?, ?)",
+                     (_db_time(seen_at), *key, row["contract_type"], reported, newly_cancelled, int(baseline)))
+    oldest: dict[str, str] = {}
+    for ref, _, month in months:
+        oldest[ref] = min(month, oldest.get(ref, month))
+    for ref, month in oldest.items():
+        conn.execute("INSERT INTO property_deal_coverage (property_ref, from_month, since) VALUES (?, ?, ?) ON CONFLICT "
+                     "(property_ref) DO UPDATE SET from_month = min(from_month, excluded.from_month), "
+                     "since = COALESCE(since, excluded.since)", (ref, month, _db_time(seen_at)))
+
+
+def deal_tracking(conn: sqlite3.Connection) -> dict[str, datetime]:
+    """When each complex's baseline was taken: a deal filed before it cannot be told from one already there, so a
+    letter whose window starts earlier says from when it can tell (FR-64). A complex never read is absent."""
+    return {ref: datetime.fromisoformat(since) for ref, since in conn.execute(
+        "SELECT property_ref, since FROM property_deal_coverage WHERE since IS NOT NULL").fetchall()}
+
+
+def deal_news(conn: sqlite3.Connection, *, after: datetime, until: datetime) -> list[dict[str, Any]]:
+    """The official deals first seen, and the cancellations first seen, by a sync after `after` and no later than
+    `until` (FR-64): one row per sighting with its `reported` and `cancelled` counts, oldest deal first."""
+    columns = (*_DEAL_KEY, "contract_type", "reported", "cancelled", "seen_at")
+    rows = conn.execute(f"SELECT {', '.join(columns)} FROM property_deal_sightings WHERE baseline = 0 AND seen_at > ? "
+                        "AND seen_at <= ? ORDER BY deal_date, id", (_db_time(after), _db_time(until))).fetchall()
+    return [dict(zip(columns, row)) for row in rows]
 
 
 def load_deals(conn: sqlite3.Connection, *, since: date) -> list[dict[str, Any]]:

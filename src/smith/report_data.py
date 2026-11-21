@@ -12,8 +12,8 @@ from decimal import Decimal, localcontext
 from typing import Any
 
 from smith import (cases, checklist, dividends, editions, evidence, fundamentals, future_income, holding_tax, holdings,
-                   insiders, law_watch, lease, ledger, move_plan, nhis, official_price, pension, perspective, picks, principles,
-                   product_review, proposals, realestate, stress, tax)
+                   home_news, insiders, law_watch, lease, ledger, move_plan, nhis, official_price, pension, perspective,
+                   picks, principles, product_review, proposals, realestate, stress, tax)
 from smith.config import DEFAULT_TIMEZONE, local_time
 from smith.fmt import percent, short_won
 from smith.payload import LedgerView, base_amount, load_view, unrealized_gain
@@ -115,7 +115,8 @@ def _build_report(conn: sqlite3.Connection, *, as_of: datetime, known_at: dateti
     # the spouse it is still that plan, owned by the other member, never re-planned on the spouse's money (§42).
     kpis["home_progress"] = _client_home(base, kpis["home_progress"], audience, client_household)
     # Official transactions matched to each property (local data; only derived figures leave this PC).
-    market = realestate.analyze(ledger.load_deals(conn, since=as_of.date() - timedelta(days=400)), today=as_of.date())
+    deals = ledger.load_deals(conn, since=as_of.date() - timedelta(days=400))
+    market = realestate.analyze(deals, today=as_of.date())
     for prop in sectors["real_estate"]["properties"]:
         prop["market"] = market.get(prop["record_id"])
     # Move-target complexes (report design §18.3) share the official-deal store under "target:<key>" refs.
@@ -236,7 +237,56 @@ def _build_report(conn: sqlite3.Connection, *, as_of: datetime, known_at: dateti
     # earlier letter's figures come from the same build at its time; that build does not look further back.
     data["reference_changes"] = None if nested else _reference_changes(
         conn, data, household=household, schedule=schedule, audience=audience, client_household=client_household)
+    # What is new about the homes since the last letter of this theme (FR-64): the property day's first card.
+    data["home_news"] = None if nested else _home_news(
+        conn, data, deals, market, household=household, client_household=client_household, known_at=known_at)
     return data
+
+
+def _home_news(conn: sqlite3.Connection, data: dict[str, Any], deals: list[dict[str, Any]],
+               market: dict[str, dict[str, Any]], *, household: dict[str, Any] | None,
+               client_household: dict[str, Any] | None, known_at: datetime) -> dict[str, Any]:
+    """The deals newly filed or cancelled for the homes and the move-target complexes, and the official prices that
+    moved, since the last letter of this report's theme was sent (report design §52). `since` is that letter's time,
+    None for a theme's first letter, which looks back `home_news.FALLBACK_DAYS`. The window ends at what this build
+    knows, so a rebuilt letter says what it said. When an official price replaced an earlier one, `holding_tax` is
+    the year's total on the prices at the window's start and at its end under the same rules (None when either is
+    unknown)."""
+    as_of, since = data["as_of"], data["series_last"]
+    after = since or as_of - timedelta(days=home_news.FALLBACK_DAYS)
+    homes = data["sectors"]["real_estate"]["properties"]
+    targets = (client_household or household or {}).get("targets") or {}
+    places = [(prop["record_id"], prop["label"], False) for prop in homes]
+    places += [(realestate.target_ref(key), spec.get("label") or key, True) for key, spec in targets.items()]
+    labels = {ref: label for ref, label, _ in places}
+    store = official_price.store_for(conn)
+    moved = {ref: change for ref, change in official_price.changes(store, after=after, until=known_at).items()
+             if ref in labels}
+    taxes = None
+    owned = {prop["record_id"] for prop in homes}
+    replaced = {ref: change for ref, change in moved.items()
+                if ref in owned and change["earlier_price"] is not None and change["year"] == as_of.year}
+    if replaced:
+        # The same year's rules on the prices at the two ends of the window: the difference is what the price change
+        # alone does, whatever the store holds by the time a letter is rebuilt.
+        def total(field: str) -> Decimal | None:
+            prices = {**store["prices"], **{ref: {"year": as_of.year, "price": str(change[field]), "units": change["units"]}
+                                            for ref, change in replaced.items()}}
+            return _holding_tax(conn, homes, household, market, as_of=as_of, known_at=known_at,
+                                audience=data["audience"], store={**store, "prices": prices})["total"]
+        before, now = total("earlier_price"), total("price")
+        taxes = None if before is None or now is None else {"before": before, "after": now}
+    # A complex whose baseline was taken inside the window cannot tell what was filed before it: the card says from
+    # when it can (the first letters after FR-64, a newly configured complex), or that it cannot yet (never read).
+    tracked = ledger.deal_tracking(conn)
+    late = [at for ref, at in tracked.items() if ref in labels and after < at <= known_at]
+    return {"since": since, "days": None if since else home_news.FALLBACK_DAYS,
+            "tracked_from": max(late).astimezone(as_of.tzinfo).date() if late else None,
+            "untracked": [label for ref, label, _ in places if ref not in tracked or tracked[ref] > known_at],
+            "places": home_news.build(ledger.deal_news(conn, after=after, until=known_at), deals, places,
+                                      today=as_of.date()),
+            "official": [{"label": labels[ref], **change} for ref, change in moved.items()],
+            "holding_tax": taxes, "stale": data["sectors"]["real_estate"]["deals_stale"]}
 
 
 def _life_digest(data: dict[str, Any]) -> dict[str, str | None]:
@@ -730,8 +780,10 @@ def _premium_base(conn: sqlite3.Connection, properties: list[dict[str, Any]], ho
 
 
 def _holding_tax(conn: sqlite3.Connection, properties: list[dict[str, Any]], household: dict[str, Any] | None,
-                 market: dict[str, dict[str, Any]], *, as_of: datetime, known_at: datetime, audience: str) -> dict[str, Any]:
+                 market: dict[str, dict[str, Any]], *, as_of: datetime, known_at: datetime, audience: str,
+                 store: dict[str, Any] | None = None) -> dict[str, Any]:
     """The year's holding tax (FR-53), per owner as the law taxes it (each letter reads its own owner as "self").
+    `store` replaces the official prices kept beside the ledger (the home news asks what earlier prices would owe).
 
     It falls on the homes held on the assessment day (1 June): from that day on they are read from the ledger as of
     then, so a home sold in July still owes the year's tax and one bought after it does not (Codex review
@@ -752,7 +804,8 @@ def _holding_tax(conn: sqlite3.Connection, properties: list[dict[str, Any]], hou
                 continue
             year = (bought.get(prop["record_id"]) or {}).get("acquired_year")
             held.append(prop if isinstance(year, int) and year < as_of.year else {**prop, "held_assumed": True})
-    homes = holding_tax.homes(held, household, official_price.store_for(conn), year=as_of.year)
+    homes = holding_tax.homes(held, household, official_price.store_for(conn) if store is None else store,
+                              year=as_of.year)
     return holding_tax.household(homes, household, year=as_of.year, projected=as_of.date() < day)
 
 
