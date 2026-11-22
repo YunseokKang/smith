@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from smith import gmail, health, health_html, health_letter, ledger
+from smith import gmail, health, health_html, health_letter, health_log, ledger
 from smith.config import WEEKDAYS, local_time
 
 LEASE = timedelta(minutes=30)
@@ -104,10 +104,11 @@ def publish(db: Path, config: dict[str, Any], *, now: datetime, day: date, trigg
         today = local_time(now, config["app"]["timezone"]).date()
         folder = health.path(db)
         ledger_data = health.load(folder)
-        previous = previous_snapshot(db, day)
+        letters = earlier_letters(db, day)
         # The letter reviews the seven full days before its own day (a Sunday letter: Sunday to Saturday), from the stored days.
         activity = fitbit.weekly_summary(folder, day - timedelta(days=7), day - timedelta(days=1))
-        data = health_letter.assemble(ledger_data, config, day=day, today=today, topic=topic, previous=previous, fitbit=activity)
+        data = health_letter.assemble(ledger_data, config, day=day, today=today, topic=topic, previous=letters[0] if letters else None,
+                                      fitbit=activity, client=health_log.inputs(folder, day), history=activity_history(letters))
         if modeler is not None:
             modeler(db, config, data, now, day)
         subject, html, text = health_html.render(data)
@@ -143,17 +144,35 @@ def snapshot(data: dict[str, Any], subject: str) -> dict[str, Any]:
             "actions": prose.get("actions") or data["fallback_actions"], "actions_from": "writer" if prose.get("actions") else "guideline"}
 
 
-def previous_snapshot(db: Path, day: date) -> dict[str, Any] | None:
-    """The last sent letter before `day`'s week: its actions are this week's review."""
+def earlier_letters(db: Path, day: date) -> list[dict[str, Any]]:
+    """The snapshots of the letters sent before `day`'s week, newest first, one per week (a week sent twice counts
+    once, by its latest send). The first is the letter this week reviews; the rest tell how long a guideline has been
+    missed."""
+    found: list[dict[str, Any]] = []
+    weeks: set[str] = set()
     with closing(ledger.connect(db)) as conn:
         runs = ledger.sent_daily_runs(conn, since=datetime.now(timezone.utc) - timedelta(days=120), product=PRODUCT)
         this_week = health_letter.period(day).week_key
-        for run in runs:
-            if health_letter.period(run["day"]).week_key < this_week or run["day"] < day - timedelta(days=day.weekday()):
-                found = ledger.daily_snapshot(conn, run["run_key"])
-                if found:
-                    return found
-    return None
+        for run in runs:   # Newest send first.
+            week = health_letter.period(run["day"]).week_key
+            if week >= this_week or week in weeks:
+                continue
+            stored = ledger.daily_snapshot(conn, run["run_key"])
+            if stored:
+                weeks.add(week)
+                found.append(stored)
+    return found
+
+
+def previous_snapshot(db: Path, day: date) -> dict[str, Any] | None:
+    """The last sent letter before `day`'s week: its actions are this week's review."""
+    letters = earlier_letters(db, day)
+    return letters[0] if letters else None
+
+
+def activity_history(letters: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The activity each earlier letter reported, newest first ({} for a letter that carried none)."""
+    return [(letter.get("payload") or {}).get("activity") or {} for letter in letters]
 
 
 def _finish(db: Path, key: str, token: str, from_status: str, status: str, *, error_code: str | None = None,

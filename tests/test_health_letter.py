@@ -186,5 +186,141 @@ class LetterTests(unittest.TestCase):
         self.assertIn("1. 귀리 아침", text)
 
 
+def _series(code: str, values: list[str], ref: str | None, **more) -> list[dict]:
+    """One reading a year from 2020, each flagged by `ref` being "0~129"-like or absent."""
+    return [{"code": code, "value": v, "on": f"{2020 + i}-07-01", "source": "s", **({"ref": ref} if ref else {}), **more}
+            for i, v in enumerate(values)]
+
+
+class ReviewTests(unittest.TestCase):
+    """What the letter review of 2026-11-22 changed: trends a window misses, a value told without its report, findings
+    a later exam replaced, supplement totals, the protein guide, missed-guideline streaks, the low-sun months, and the
+    weekly ask."""
+    NOVEMBER = date(2026, 11, 22)
+
+    def test_a_steady_climb_and_a_swing_across_the_range_limit(self):
+        raw = {"observations": _series("vitamin_d", ["18.5", "20.3", "21.2", "24.9"], "30.1~100", flag="low")
+               + _series("calcium", ["9.6", "9.8", "10.0", "10.1"], "8.6~10.2", flag="normal")
+               + _series("ldl", ["127", "145", "123", "126", "145", "123"], "0~129", method="direct")
+               + _series("tg", ["100", "120", "100", "120", "100"], "0~149", flag="normal")}
+        ledger = health.parse(raw)
+        status = {code: health_letter.item_status(ledger, code) for code in ("vitamin_d", "calcium", "ldl", "tg")}
+        self.assertEqual(status["vitamin_d"]["trend"], "improving")       # Three rises, a third of the start: not "그대로".
+        self.assertEqual(status["calcium"]["trend"], "flat")              # Three rises of five percent in all stay flat.
+        self.assertEqual((status["ldl"]["trend"], status["ldl"]["trend_word"]), ("swinging", "오르내리는 중"))
+        self.assertEqual(status["ldl"]["band"], {"low": Decimal("123"), "high": Decimal("145"), "readings": 6})
+        self.assertEqual((status["tg"]["trend"], status["tg"]["band"]), ("flat", None))   # A wobble inside the range is no swing.
+
+    def test_a_value_told_without_its_report_borrows_the_last_range_and_says_so(self):
+        raw = {"observations": _series("ldl", ["126", "145"], "0~129", method="direct")
+               + [{"code": "ldl", "value": "123", "on": "2026-11-17", "method": "direct", "source": "고객 진술 2026-11-22 (결과지 미수령)"}]}
+        config = {**CONFIG, "health": {**CONFIG["health"], "goals": ["ldl"]}}
+        data = health_letter.assemble(health.parse(raw), config, day=self.NOVEMBER, today=self.NOVEMBER, topic="vascular")
+        status = data["goals"][0]["status"]
+        self.assertEqual((status["level"], status["ref"], status["latest"]["ref_from"]), ("normal", "0~129", date(2021, 7, 1)))
+        self.assertTrue(status["latest"]["stated"])
+        latest = health_letter.payload(data)["goals"][0]["status"]["latest"]
+        self.assertEqual((latest["told_by_client_without_report"], latest["ref_borrowed_from_report_of"]), (True, "2021-07-01"))
+        html = health_html.render(data, inline=True)[1]
+        for word in ("(알려 주신 값)", "(2021.07 결과지 기준)"):
+            self.assertIn(word, html, word)
+
+    def test_a_later_exam_replaces_an_older_finding_and_the_nutrition_survey_joins_its_topic(self):
+        raw = {"findings": [
+            {"id": "hav-2023", "area": "간염", "summary": "A형 간염 항체 음성", "on": "2023-10-16", "track": "hepatitis-ab", "severity": "note",
+             "source": "s", "recommendation": "A형 간염 예방접종"},
+            {"id": "hav-2025", "area": "간염", "summary": "A형 간염 항체 양성", "on": "2025-06-27", "track": "hepatitis-ab", "severity": "normal", "source": "s"},
+            {"id": "survey-2023", "area": "영양설문", "summary": "칼슘 부족", "on": "2023-10-16", "track": "lifestyle", "severity": "note", "source": "s"},
+            {"id": "survey-2025", "area": "영양설문", "summary": "총칼로리 부족", "on": "2025-06-27", "track": "lifestyle", "severity": "note", "source": "s"},
+            {"id": "alcohol-2025", "area": "생활습관 - 음주", "summary": "폭음 경향", "on": "2025-06-27", "track": "lifestyle", "severity": "note", "source": "s"}]}
+        data = health_letter.assemble(health.parse(raw), CONFIG, day=self.NOVEMBER, today=self.NOVEMBER, topic="nutrition-gut")
+        self.assertEqual({f["id"]: f["current"] for f in data["findings"]},
+                         {"hav-2025": True, "survey-2025": True, "hav-2023": False, "survey-2023": False})   # No alcohol: another topic.
+        self.assertEqual([f["summary"] for f in health_letter.payload(data)["findings"]], ["A형 간염 항체 양성", "총칼로리 부족"])
+        html = health_html.render(data, inline=True)[1]
+        self.assertIn("총칼로리 부족", html)
+        self.assertNotIn("예방접종", html)
+
+    def test_supplement_totals_become_a_fact_and_a_question_never_a_dose(self):
+        raw = {"observations": _series("vitamin_d", ["21.2", "24.9"], "30.1~100", flag="low")
+               + _series("calcium", ["10.0", "10.1"], "8.6~10.2", flag="normal"),
+               "regimen": [{"name": "종합 비타민(해외판)", "frequency": "daily", "nutrients": {"vitamin_d_iu": 800, "calcium_mg": None}},
+                           {"name": "칼슘제", "frequency": "daily", "nutrients": {"vitamin_d_iu": 100, "calcium_mg": 150}},
+                           {"name": "오메가3", "frequency": "daily", "nutrients": {"vitamin_d_iu": 400}},
+                           {"name": "주 1회 약", "frequency": "weekly", "nutrients": {"vitamin_d_iu": 5000}}]}
+        data = health_letter.assemble(health.parse(raw), CONFIG, day=self.NOVEMBER, today=self.NOVEMBER, topic="nutrition-gut")
+        totals = {t["key"]: t for t in data["supplements"]}
+        self.assertEqual(totals["vitamin_d_iu"]["per_day"], Decimal(1300))                 # Daily products only.
+        self.assertEqual((totals["calcium_mg"]["per_day"], totals["calcium_mg"]["unread"]), (Decimal(150), ["종합 비타민"]))
+        asks = [q["ask"] for q in data["doctor_questions"]]
+        self.assertTrue(any("1,300IU" in a and "24.9" in a for a in asks), asks)
+        self.assertTrue(any("칼슘이 10.1" in a for a in asks), asks)                          # At the top of its range, on a calcium product.
+        html, text = health_html.render(data, inline=True)[1:]
+        for word in ("라벨 합계 하루 1,300IU", "다음 진료 때 물어볼 것", "11~2월"):
+            self.assertIn(word, html, word)
+        self.assertNotIn("영양제로 드시는 칼슘", html)                                       # Calcium is inside its range: no extra line.
+        self.assertIn("진료 때 물어볼 것", text)
+        self.assertEqual(health_letter.payload(data)["supplement_totals"][0]["per_day"], "1300 IU")
+        with self.assertRaises(health.HealthError):
+            health.parse({"regimen": [{"name": "x", "frequency": "daily", "nutrients": {"iron_mg": 1}}]})
+        self.assertEqual(health_letter.assemble(health.parse(raw), CONFIG, day=self.NOVEMBER, today=self.NOVEMBER,
+                                                topic="vascular")["doctor_questions"], [])   # No LDL on file: nothing to ask.
+
+    def test_sunlight_is_not_offered_for_vitamin_d_in_the_low_sun_months(self):
+        ledger = health.parse({})
+        winter = health_letter.assemble(ledger, CONFIG, day=self.NOVEMBER, today=self.NOVEMBER, topic="nutrition-gut")
+        summer = health_letter.assemble(ledger, CONFIG, day=date(2026, 6, 21), today=date(2026, 6, 21), topic="nutrition-gut")
+        self.assertFalse(any("햇빛" in a["what"] for a in winter["fallback_actions"]))
+        self.assertTrue(any("햇빛" in a["what"] for a in summer["fallback_actions"]))
+        self.assertTrue(health_letter.payload(winter)["season_note"])
+        self.assertIsNone(health_letter.payload(summer)["season_note"])
+        config = {**CONFIG, "health": {**CONFIG["health"], "goals": ["vitamin_d"]}}
+        goal = health_letter.assemble(ledger, config, day=self.NOVEMBER, today=self.NOVEMBER, topic="nutrition-gut")["goals"][0]
+        self.assertNotIn("햇빛", goal["do"])                                                # The goal's public line too.
+        self.assertIn("햇빛", health_letter.assemble(ledger, config, day=date(2026, 6, 21), today=date(2026, 6, 21),
+                                                     topic="nutrition-gut")["goals"][0]["do"])
+
+    def test_protein_guide_needs_a_weight_and_a_normal_kidney_value(self):
+        weight = _series("weight", ["61.6"], "52.5~71.1", flag="normal")
+        kidney = _series("egfr", ["105"], "60~", flag="normal")
+        reports = [{"on": date(2026, 11, 16), "weight_kg": Decimal("63.7"), "waist_cm": None, "drink_days": None, "source": "메일 답장"}]
+        guide = health_letter.protein_guide(health.parse({"observations": weight + kidney}), reports, self.NOVEMBER, {"달걀"})
+        self.assertEqual((guide["weight_kg"], guide["per_day_g"], guide["per_meal_g"]), (Decimal("63.7"), [75, 100], [25, 35]))
+        self.assertNotIn("달걀 1개", [f["food"] for f in guide["foods"]])                    # A ruled-out food is not an example.
+        self.assertEqual(health_letter.protein_guide(health.parse({"observations": weight + kidney}), [], self.NOVEMBER, set())["weight_kg"],
+                         Decimal("61.6"))                                                 # No report: the check-up's weight.
+        self.assertIsNone(health_letter.protein_guide(health.parse({"observations": weight}), reports, self.NOVEMBER, set()))
+        low = _series("egfr", ["55"], "60~", flag="low")
+        self.assertIsNone(health_letter.protein_guide(health.parse({"observations": weight + low}), reports, self.NOVEMBER, set()))
+
+    def test_a_guideline_missed_for_weeks_is_counted_from_the_wearable_only(self):
+        def week(strength: str, sedentary: str, source: str = "fitbit") -> dict:
+            return {"source": source, "signals": [{"key": "strength", "level": strength, "mine": "주 0일", "guide": "주 2일"},
+                                                   {"key": "sedentary", "level": sedentary, "mine": "하루 9시간", "guide": "8시간 미만"}]}
+        streaks = health_letter.unmet_streaks(week("serious", "warning"), [week("serious", "good"), week("serious", "serious"),
+                                                                           week("good", "serious"), week("serious", "serious")])
+        self.assertEqual([(s["key"], s["weeks"]) for s in streaks], [("strength", 3)])      # Sitting was fine a week ago: no streak.
+        self.assertEqual(health_letter.unmet_streaks(week("serious", "serious"), [week("serious", "serious", source="estimate")]), [])
+        self.assertEqual(health_letter.unmet_streaks({"source": "estimate"}, []), [])
+
+    def test_the_letter_asks_for_the_weekly_figures_and_shows_what_it_has(self):
+        client = {"reports": [{"on": date(2026, 11, 9), "weight_kg": Decimal("63.0"), "waist_cm": None, "drink_days": None, "source": "메일 답장"},
+                              {"on": date(2026, 11, 16), "weight_kg": Decimal("63.7"), "waist_cm": None, "drink_days": 2, "source": "메일 답장"}],
+                  "statements": [{"on": "2026-11-16", "text": "나 63.7kg로 인생 최고몸무게 갱신한듯 010-1234-5678"}]}
+        data = health_letter.assemble(health.parse(RAW), CONFIG, day=self.NOVEMBER, today=self.NOVEMBER, topic="vascular", client=client)
+        data["prose"] = {"question": "헬스장에 가기 어려웠던 이유가 무엇입니까?"}
+        subject, html, text = health_html.render(data, inline=True)
+        for word in ("이번 주 기록을 답장으로 알려 주십시오", "63.7kg (11.16)", "11.09 63.0kg에서 +0.7kg", "아직 없음", "2일 (11.16)",
+                     health_html.REPLY_EXAMPLE, "한 가지 더", "헬스장에 가기 어려웠던 이유"):
+            self.assertIn(word, html, word)
+        self.assertIn("받은 기록은 체중, 술 마신 날입니다. 이번에는 허리둘레도", html)          # A report came within the week, one field short.
+        self.assertIn("한 가지 더: 헬스장에 가기 어려웠던 이유", text)
+        sent = health_letter.payload(data)
+        self.assertEqual(sent["weekly_self_report"]["latest"]["weight_kg"]["value"], "63.7")
+        self.assertNotIn("010-1234-5678", sent["client_statements"][0]["text"])           # Statements are masked like every free text.
+        quiet = health_letter.assemble(health.parse(RAW), CONFIG, day=SUNDAY, today=SUNDAY, topic="vascular")
+        self.assertIn("매주 세 가지 기록이 필요합니다", health_html.render(quiet, inline=True)[1])
+
+
 if __name__ == "__main__":
     unittest.main()

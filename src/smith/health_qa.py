@@ -20,7 +20,7 @@ from html import escape
 from pathlib import Path
 from typing import Any
 
-from smith import fitbit, headless, health, health_html, health_letter, health_writer, korean, ledger
+from smith import fitbit, headless, health, health_html, health_letter, health_log, health_writer, korean, ledger
 from smith.config import local_time
 from smith.payload import check_outbound, mask_identifiers
 
@@ -100,7 +100,8 @@ def context(db: Path, config: dict[str, Any], stored: dict[str, Any] | None, *, 
     ledger_data = health.load(folder)
     topic = (stored or {}).get("topic")
     data = health_letter.assemble(ledger_data, config, day=today, today=today, topic=topic if topic in health_letter.TOPICS else None,
-                                  fitbit=fitbit.weekly_summary(folder, today - timedelta(days=7), today - timedelta(days=1)))
+                                  fitbit=fitbit.weekly_summary(folder, today - timedelta(days=7), today - timedelta(days=1)),
+                                  client=health_log.inputs(folder, today))
     payload = health_letter.payload(data)
     prose = (stored or {}).get("prose") or {}
     letter = {"week": (stored or {}).get("week_key"), "day": (stored or {}).get("day"), "topic": data["topic"]["label"],
@@ -113,6 +114,8 @@ def context(db: Path, config: dict[str, Any], stored: dict[str, Any] | None, *, 
             "regimen_notes": payload["regimen_notes"], "routine": payload["routine"], "wearable": wearable,
             "genetics_reference_only": payload["genetics_reference_only"], "resolved_findings": data["resolved_findings"],
             "client_constraints": payload["client_constraints"], "banned_words": data["banned_words"],
+            "weekly_self_report": payload["weekly_self_report"], "protein_guide": payload["protein_guide"],
+            "supplement_totals": payload["supplement_totals"],
             "all_items": {code: health_letter.plain(code) for code in sorted({o.code for o in ledger_data.observations})}}
 
 
@@ -121,11 +124,23 @@ def answer(db: Path, ctx: dict[str, Any], question_text: str, *, now: datetime, 
            runner: headless.Runner = subprocess.run, caller: ModelCall | None = None) -> dict[str, Any]:
     """Write the answer (one model call), or the emergency line without one.
 
-    Returns {"text", "follow_up", "remember": [], "memos", "problems", "emergency": bool, "noted": [...]}.
+    Returns {"text", "follow_up", "remember": [], "memos", "problems", "emergency": bool, "noted": [...],
+    "logged": {...}} — `logged` holds the weekly figures (weight, waist, drink days) the message stated, recorded by
+    rules before the model is called.
     """
     if DANGER.search(question_text):
-        return {"text": EMERGENCY, "follow_up": [], "remember": [], "memos": [], "problems": [], "emergency": True, "noted": []}
+        return {"text": EMERGENCY, "follow_up": [], "remember": [], "memos": [], "problems": [], "emergency": True, "noted": [],
+                "logged": {}}
+    on = local_time(received_at, tz).date()
+    # The letter asks for these every week (user decision 2026-11-22). Read from the client's own message only, never
+    # from the model's output. A ledger busy with another write fails this reply cleanly, so the poll retries it and the
+    # figures are not lost; a retry of the same message rewrites the same day.
+    try:
+        logged = health_log.record(health.path(db), question_text, on=on, source="메일 답장")
+    except health.HealthError as error:
+        raise headless.HeadlessError("health-ledger-busy") from error
     payload = {**{k: v for k, v in ctx.items() if k not in ("resolved_findings", "banned_words")},
+               "weekly_figures_recorded_from_this_message": {k: str(v) for k, v in logged.items()},
                "client_question": mask_identifiers(question_text), "message_date": f"{local_time(received_at, tz):%Y-%m-%d}",
                "conversation": [{"client": mask_identifiers(t["client"]), "smith": None if t["smith"] is None else mask_identifiers(t["smith"])}
                                 for t in history or []]}
@@ -145,7 +160,6 @@ def answer(db: Path, ctx: dict[str, Any], question_text: str, *, now: datetime, 
         fact = health_writer._clean(item, 200)
         if fact and not _third_party(fact) and not health_writer._problem(fact, allowed | _digits(fact), []):
             noted.append(fact)
-    on = local_time(received_at, tz).date()
     note(db, noted[:3], on=on)
     # A constraint ("생선 알레르기", "우유를 안 먹는다") becomes a structured rule every later letter and reply obeys.
     for fact in noted[:3]:
@@ -155,7 +169,7 @@ def answer(db: Path, ctx: dict[str, Any], question_text: str, *, now: datetime, 
             except health.HealthError:
                 pass   # Another write holds the lock; the note file keeps the statement and the next reply will retry.
     return {"text": kept, "follow_up": follow_up, "remember": [], "memos": [], "problems": problems, "emergency": False,
-            "noted": noted[:3]}
+            "noted": noted[:3], "logged": logged}
 
 
 def _verify(raw: str, allowed: set[str], resolved: list[str], banned: set[str] | None = None) -> tuple[str, list[str]]:
@@ -231,6 +245,10 @@ def render(question_text: str, result: dict[str, Any]) -> tuple[str, str]:
     follow = "" if not result["follow_up"] else (
         f'<div style="font-size:12px;font-weight:700;color:{h.MUTED};margin:16px 0 4px">이어서 물어보실 만한 것</div>'
         + "".join(f'<div style="font-size:13px;color:{h.BODY}">· {escape(f)}</div>' for f in result["follow_up"]))
+    logged = logged_line(result.get("logged") or {})
+    follow += "" if not logged else (
+        f'<div style="font-size:12px;font-weight:700;color:{h.MUTED};margin:16px 0 4px">주간 기록에 넣었습니다</div>'
+        f'<div style="font-size:13px;color:{h.BODY}">· {escape(logged)}</div>')
     noted = result.get("noted") or []
     follow += "" if not noted else (
         f'<div style="font-size:12px;font-weight:700;color:{h.MUTED};margin:16px 0 4px">건강 기록에 적어 두겠습니다</div>'
@@ -246,8 +264,15 @@ def render(question_text: str, result: dict[str, Any]) -> tuple[str, str]:
             f'{escape(health_letter.BOUNDARY)} 재무·일정 질문은 각 메일에 답장해 주십시오. 이 메일에 다시 답장하시면 이어서 답해 드립니다.</div>'
             f'</div></body></html>')
     text = result["text"] + ("\n\n이어서: " + " / ".join(result["follow_up"]) if result["follow_up"] else "") \
+        + ("\n\n주간 기록에 넣었습니다: " + logged if logged else "") \
         + ("\n\n건강 기록에 적어 두겠습니다: " + " / ".join(noted) if noted else "") + "\n\n" + health_letter.BOUNDARY
     return html, text
+
+
+def logged_line(logged: dict[str, Any]) -> str:
+    """"체중 63.5kg · 허리둘레 84cm · 술 마신 날 2일" for the fields a message stated ("" for none)."""
+    return " · ".join(f"{health_log.LABELS[field][0]} {logged[field]}{health_log.LABELS[field][1]}"
+                      for field in health_log.FIELDS if field in logged)
 
 
 def _headless_caller(db: Path, now: datetime, executable: Path, runner: headless.Runner) -> ModelCall:

@@ -4,6 +4,7 @@ and the rendering carries the boundary."""
 import tempfile
 import unittest
 from datetime import datetime, timezone
+from decimal import Decimal
 from pathlib import Path
 
 from smith import health, health_qa, headless
@@ -65,6 +66,34 @@ class QATests(unittest.TestCase):
         with self.assertRaises(headless.HeadlessError):
             health_qa.answer(self.db, self.ctx, "질문", now=NOW, received_at=NOW, history=[], secrets=[], tz="Asia/Seoul",
                              caller=lambda text: {"answer": "오메가3를 1000mg씩 드세요.", "follow_up": [], "remember": []})
+
+    def test_weekly_figures_in_a_reply_are_recorded_by_rules_and_confirmed(self):
+        from smith import health_log
+
+        seen = {}
+
+        def caller(text):
+            seen["payload"] = text
+            return {"answer": "이번 주 기록을 잘 받았습니다.", "follow_up": [], "remember": []}
+        result = health_qa.answer(self.db, self.ctx, "체중 63.5, 허리 84, 술 2일", now=NOW, received_at=NOW, history=[], secrets=[],
+                                  tz="Asia/Seoul", caller=caller)
+        self.assertEqual(result["logged"], {"weight_kg": Decimal("63.5"), "waist_cm": Decimal("84"), "drink_days": 2})
+        self.assertIn("weekly_figures_recorded_from_this_message", seen["payload"])       # The answer can acknowledge them.
+        stored = health_log.load(health.path(self.db))
+        self.assertEqual([(str(r["on"]), r["weight_kg"], r["drink_days"]) for r in stored], [("2026-10-26", Decimal("63.5"), 2)])
+        html, text = health_qa.render("체중 63.5, 허리 84, 술 2일", result)
+        self.assertIn("주간 기록에 넣었습니다", html)
+        self.assertIn("체중 63.5kg · 허리둘레 84cm · 술 마신 날 2일", text)
+        health.load(health.path(self.db))                                                # The ledger files still load beside it.
+        # The model's restatement never reaches the weekly record: only the client's own message is parsed.
+        health_qa.answer(self.db, self.ctx, "체중 63.5", now=NOW, received_at=NOW, history=[], secrets=[], tz="Asia/Seoul",
+                         caller=lambda text: {"answer": "기록을 잘 받았습니다.", "follow_up": [], "remember": ["나는 체중이 73.5kg이다"]})
+        self.assertEqual(health_log.load(health.path(self.db))[0]["weight_kg"], Decimal("63.5"))
+        # A ledger busy with another write fails the reply cleanly (the poll retries it): nothing is answered as if kept.
+        (health.path(self.db) / ".write.lock").write_text("", encoding="utf-8")
+        with self.assertRaises(headless.HeadlessError):
+            health_qa.answer(self.db, self.ctx, "체중 64.0", now=NOW, received_at=NOW, history=[], secrets=[], tz="Asia/Seoul",
+                             caller=lambda text: {"answer": "기록을 잘 받았습니다.", "follow_up": [], "remember": []})
 
     def test_a_stated_allergy_becomes_a_constraint_the_next_answer_obeys(self):
         def caller(text):

@@ -1,6 +1,6 @@
 """The health writer's verification (health design §7, v2 + review 2026-10-25): no number in the headline, numbers
 only from the input, no diagnosis, inference or dosing wording (figures or Korean counts), item lines and the verdict
-never against code's trend read through which way is better, do/avoid per goal, one to three complete actions with
+never against code's trend read through which way is better, do/avoid per goal, one or two complete actions with
 known targets, no resolved finding, no genetics-only ground, prose cut at sentences."""
 import unittest
 from datetime import date
@@ -78,7 +78,7 @@ class VerifyTests(unittest.TestCase):
             ({"actions": [_action(targets=["psa"])]}, "no known target"),
             ({"actions": [_action(why="유전자 검사에서 중성지방 주의라서", targets=["ldl"])]}, None),      # Grounded in a measured value.
             ({"actions": [_action(why="유전자 검사에서 주의라서", targets=["apob"])]}, "genetics as the only ground"),   # Known, unmeasured.
-            ({"actions": [_action(), _action(), _action(), _action()]}, "more than three"),
+            ({"actions": [_action(), _action(), _action()]}, "more than 2"),               # User decision 2026-11-22.
         ]
         for patch, expected in cases:
             with self.subTest(expected=expected or "ok", patch=str(patch)[:50]):
@@ -90,6 +90,32 @@ class VerifyTests(unittest.TestCase):
         prose, problems = health_writer.verify(_output(actions=[_action(targets=["psa"])]), data, payload)
         self.assertNotIn("actions", prose)                                 # Fallback actions will show instead.
         self.assertIn("actions: none usable, guideline fallback shown", problems)
+
+    def test_sunlight_for_vitamin_d_is_dropped_in_the_low_sun_months(self):
+        config = {**CONFIG, "health": {**CONFIG["health"], "goals": ["vitamin_d"]}}
+        raw = {**RAW, "observations": RAW["observations"] + [
+            {"code": "vitamin_d", "value": "24.9", "ref": "30.1~100", "on": "2026-07-07", "flag": "low", "source": "s"}]}
+        sun = _action(category="life", what="점심에 햇빛 쬐며 걷기", amount="주 2회 30분", why="비타민 D를 올립니다", check="다음 검진", targets=["vitamin_d"])
+        walk = _action(category="life", what="점심에 밖에서 걷기", amount="주 3회 15분", why="겨울 햇빛은 비타민 D를 거의 만들지 못하지만 앉아 있는 시간을 줄입니다",
+                       check="걸음 수", targets=["vitamin_d"])
+        output = _output(headline="비타민 D가 낮습니다, 햇빛부터", actions=[sun, walk],
+                         goal_lines=[{"key": "vitamin_d", "do": "한낮 햇빛을 쬐십시오.", "avoid": "실내에만 있지 마십시오."}])
+        for day, dropped in ((date(2026, 11, 22), True), (date(2026, 6, 21), False)):
+            with self.subTest(day=day):
+                data = health_letter.assemble(health.parse(raw), config, day=day, today=day, topic="nutrition-gut")
+                prose, problems = health_writer.verify(output, data, health_letter.payload(data))
+                self.assertEqual(any("low-sun" in p for p in problems), dropped, problems)
+                self.assertEqual([a["what"] for a in prose["actions"]], ["점심에 밖에서 걷기"] if dropped else ["점심에 햇빛 쬐며 걷기", "점심에 밖에서 걷기"])
+                self.assertEqual("headline" in prose, not dropped)
+                self.assertEqual("vitamin_d" in prose["goal_lines"], not dropped)
+
+    def test_a_swinging_item_is_neither_better_nor_worse(self):
+        data = _data()
+        status = next(i for i in data["items"] if i["code"] == "ldl")
+        swinging = {**status, "trend": "swinging", "trend_word": "오르내리는 중"}
+        self.assertTrue(health_writer._contradicts("나쁜 콜레스테롤이 좋아지고 있습니다.", swinging, named_only=True))
+        self.assertTrue(health_writer._contradicts("나쁜 콜레스테롤이 나빠지고 있습니다.", swinging, named_only=True))
+        self.assertFalse(health_writer._contradicts("나쁜 콜레스테롤은 몇 해째 같은 폭 안을 오갑니다.", swinging, named_only=True))
 
     def test_rising_is_good_news_for_an_item_whose_better_is_up(self):
         raw = {**RAW, "observations": RAW["observations"] + [

@@ -29,6 +29,10 @@ from smith import people
 
 FILES = ("observations", "findings", "posture", "genetics", "microbiome", "regimen", "routine", "constraints")
 FLAGS = ("normal", "high", "low", "attention", "unknown")
+# Nutrients a supplement's label is read for (key -> plain name, unit): the letter adds up one day's doses so a reader
+# who takes several products sees the total (letter review 2026-11-22). Never a dose judgement.
+NUTRIENTS: dict[str, tuple[str, str]] = {"vitamin_d_iu": ("비타민 D", "IU"), "calcium_mg": ("칼슘", "mg"), "magnesium_mg": ("마그네슘", "mg"),
+                                         "zinc_mg": ("아연", "mg"), "epa_dha_mg": ("EPA+DHA", "mg")}
 SEVERITIES = ("normal", "note", "follow_up", "see_doctor")
 # Lab and exam codes: code -> (Korean label, usual unit). Imports accept only these, so a batch cannot invent a column.
 CODES: dict[str, tuple[str, str]] = {
@@ -202,6 +206,9 @@ class Regimen:
     frequency: str       # "daily" | "weekly" | free text
     since: str | None    # "2018-06" or a year; the client's recollection.
     note: str | None
+    # What one day's dose holds by the label, for the nutrients in NUTRIENTS: (key, amount), amount None when the label
+    # has not been read yet (unknown, never zero). A nutrient the product does not hold is simply absent.
+    nutrients: tuple[tuple[str, Decimal | None], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -692,7 +699,7 @@ _TRAIT_KEYS = {"trait", "area", "grade", "score", "risk_alleles", "alleles_total
 _SCORE_KEYS = {"code", "label", "value", "korean_mean", "grade", "source"}
 _MICRO_KEYS = {"on", "lab", "scores", "enterotype", "probiotics_detected", "probiotics_absent", "enterotype_label",
                "wellness_type", "notes", "probiotics_source"}
-_REGIMEN_KEYS = {"name", "ingredient", "frequency", "since", "note"}
+_REGIMEN_KEYS = {"name", "ingredient", "frequency", "since", "note", "nutrients"}
 _ROUTINE_KEYS = {"activity", "per_week", "minutes", "note"}
 _CONSTRAINT_KEYS = {"text", "since", "source"}
 
@@ -791,7 +798,31 @@ def _regimen(item: Any) -> Regimen:
     item = _check_keys("regimen", item, _REGIMEN_KEYS)
     name = _text(item, "name", "regimen", required=True, limit=60) or ""
     return Regimen(name, _text(item, "ingredient", name, limit=60), _text(item, "frequency", name, required=True, limit=30) or "",
-                   _text(item, "since", name, limit=20), _text(item, "note", name))
+                   _text(item, "since", name, limit=20), _text(item, "note", name), _nutrients(item.get("nutrients"), name))
+
+
+def _nutrients(raw: Any, where: str) -> tuple[tuple[str, Decimal | None], ...]:
+    """{"vitamin_d_iu": 800, "calcium_mg": null}: one day's dose by the label; null is "label not read yet"."""
+    if raw is None:
+        return ()
+    if not isinstance(raw, dict) or set(raw) - set(NUTRIENTS):
+        raise HealthError(f"{where}: nutrients must be an object with keys among {', '.join(NUTRIENTS)}")
+    found = []
+    for key in NUTRIENTS:
+        if key not in raw:
+            continue
+        value = raw[key]
+        if value is None:
+            found.append((key, None))
+            continue
+        try:
+            amount = Decimal(str(value))
+        except InvalidOperation:
+            amount = Decimal(-1)
+        if isinstance(value, bool) or not Decimal(0) <= amount <= Decimal(100000):
+            raise HealthError(f"{where}: nutrients.{key} must be a daily amount (a number) or null")
+        found.append((key, amount))
+    return tuple(found)
 
 
 def _routine(item: Any) -> Routine:

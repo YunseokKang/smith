@@ -14,7 +14,7 @@ from datetime import date, timedelta
 from decimal import Decimal
 from typing import Any
 
-from smith import health
+from smith import health, health_log
 from smith.health_chart import parse_ref
 from smith.payload import mask_identifiers
 
@@ -34,7 +34,7 @@ TOPICS: dict[str, dict[str, Any]] = {
                     "axis": "퓨린·과당 음료·술, 체지방", "goals": ("body_fat", "uric_acid", "weight")},
     "nutrition-gut": {"label": "영양·장", "codes": ("vitamin_d", "hb", "ferritin", "calcium", "magnesium", "glucose_fasting", "hba1c"),
                       "charts": ("vitamin_d", "glucose_fasting", "hba1c"),
-                      "tracks": ("vitamin-d", "hepatitis-ab", "fobt"), "genetics": ("비타민", "지방산", "아미노산"),
+                      "tracks": ("vitamin-d", "hepatitis-ab", "fobt"), "areas": ("영양설문",), "genetics": ("비타민", "지방산", "아미노산"),
                       "microbiome": ("overall", "richness_pct", "balance_pct", "well_fatigue", "well_immunity", "gut_gas"),
                       "axis": "햇빛·음식, 발효식품·식이섬유", "goals": ("vitamin_d", "glucose")},
     "balance": {"label": "몸의 균형", "codes": ("skeletal_muscle_mass", "muscle_mass", "body_fat_pct", "bmr"),
@@ -82,7 +82,8 @@ BETTER: dict[str, str] = {
     "fat_free_mass": "up", "bmr": "up", "hb": "range", "weight": "range", "bmi": "range", "stress_index": "up", "hrv": "up",
     "pulse": "range", "forward_head_deg": "down", "pelvic_tilt_deg": "down", "pcmt_kg": "down",
 }
-TREND_WORDS = {"improving": "좋아지는 중", "worsening": "나빠지는 중", "flat": "그대로", "single": "한 번 측정"}
+TREND_WORDS = {"improving": "좋아지는 중", "worsening": "나빠지는 중", "flat": "그대로", "single": "한 번 측정",
+               "swinging": "오르내리는 중"}
 LEVEL_WORDS = {"normal": "정상 범위 안", "edge": "경계", "out": "범위 밖", "unknown": "기준 없음"}
 # A move is a trend only when it is at least this share of the reference span (or of the value, with no span), measured
 # from the earliest of the last three readings, so a one-point wobble inside the range is "그대로" and a slow creep over
@@ -90,6 +91,40 @@ LEVEL_WORDS = {"normal": "정상 범위 안", "edge": "경계", "out": "범위 �
 TREND_SHARE_OF_SPAN = Decimal("0.10")
 TREND_SHARE_OF_VALUE = Decimal("0.05")
 TREND_WINDOW = 3
+# Two readings of one series that the window rule misses (letter review 2026-11-22). A steady climb: three moves in a
+# row the same way that add up to this share of the starting value are a trend even inside a wide reference span
+# (vitamin D 18.5 → 24.9 against a 30~100 range read "그대로"). A swing: within the last SWING_READINGS readings the value
+# turned around at least twice by a full threshold and the latest sits inside the band of the earlier ones, so one high
+# or low reading is neither "나빠지는 중" nor "좋아지는 중" (LDL between 123 and 145 for five years). Only a band that
+# crosses a limit of the reference range counts: inside the range a wobble changes nothing for the reader.
+STREAK_MOVES = 3
+STREAK_SHARE_OF_VALUE = Decimal("0.10")
+SWING_READINGS = 6
+SWING_TURNS = 2
+# Protein for a reader who adds strength training: grams per kg of body weight a day. The upper figure is where a
+# meta-analysis of 49 trials found no further gain in lean mass (Morton et al., Br J Sports Med 2018); the lower one is
+# above the Korean recommended intake (0.91 g/kg, 2020 KDRIs) on purpose. Shown only with a normal kidney filtration
+# value on file, since a higher protein intake is a clinician's call otherwise.
+PROTEIN_PER_KG = (Decimal("1.2"), Decimal("1.6"))
+PROTEIN_SOURCE = "Morton 외 2018 메타분석(Br J Sports Med): 근력 운동을 함께 할 때 체중 1kg당 하루 1.6g까지 효과"
+# Rounded label values of everyday foods (grams of protein), so "끼니당 25g" is something a reader can count.
+PROTEIN_FOODS = (("달걀 1개", 6), ("두부 반 모(150g)", 13), ("닭가슴살 100g", 23), ("우유 1컵(200mL)", 6))
+# Months in which midday sun at Korea's latitude makes little vitamin D in the skin (Webb, Kline & Holick 1988: the
+# winter gap widens with latitude; 37°N sits at its edge): sun is then not offered as the way to raise vitamin D.
+LOW_SUN_MONTHS = (11, 12, 1, 2)
+LOW_SUN_NOTE = ("11~2월 우리나라 위도에서는 한낮 햇빛으로 피부가 만드는 비타민 D가 크게 줄어듭니다. 이 기간의 비타민 D는 햇빛이 아니라 "
+                "음식과 지금 드시는 영양제에서 옵니다.")
+LOW_SUN_SOURCE = "Webb 외 1988(J Clin Endocrinol Metab), 위도·계절과 피부의 비타민 D 합성"
+LOW_SUN_GOAL_DO = "달걀 노른자·버섯·비타민 D 강화 우유(두유)를 식단에 넣기"   # Stands in for "한낮 햇빛" on the vitamin D goal line.
+SUN_WORDS = ("햇빛", "햇볕", "일광")
+WINTER_WALK = {"category": "life", "what": "점심시간에 밖에서 걷기", "amount": "근무일 주 3회 × 15~20분",
+               "why": "겨울 햇빛은 비타민 D를 거의 만들지 못하지만, 낮에 걸으면 앉아 있는 시간이 줄고 밤잠에도 도움이 됩니다",
+               "check": "주간 걸음 수와 앉아 있는 시간"}
+# Adult reference intakes a supplement total is set beside (2020 한국인 영양소 섭취기준, 보건복지부·한국영양학회):
+# vitamin D adequate intake 10 ㎍ (400 IU) at 19~64, tolerable upper level 100 ㎍ (4,000 IU).
+SUPPLEMENT_REFERENCE = {"vitamin_d_iu": {"adequate": 400, "upper": 4000,
+                                         "source": "2020 한국인 영양소 섭취기준(성인 충분섭취량 400IU, 상한섭취량 4,000IU)"}}
+UNMET_STREAK_WEEKS = 2   # From this many letters in a row below a guideline the writer must change the plan, not repeat it.
 # Korean adult physical-activity guideline (보건복지부·한국건강증진개발원, 한국인을 위한 신체활동 지침서 2023 개정):
 # 150~300 minutes of moderate aerobic activity a week and muscle-strengthening on two or more days.
 AEROBIC_MINUTES_WEEK = 150
@@ -141,6 +176,7 @@ FOOD_ALTERNATIVES: dict[str, dict[str, str]] = {
     "nutrition-gut": {"category": "food", "what": "달걀 노른자·버섯·비타민 D 강화 우유(또는 두유)", "amount": "달걀 하루 1개, 버섯 반찬 주 3회",
                       "why": "음식으로 보탤 수 있는 비타민 D는 적어 햇빛과 함께 가야 합니다", "check": "다음 검진의 비타민 D"},
 }
+STATED_SOURCE = "고객 진술"   # How an observation's source begins when the client told the value and no report was read.
 BOUNDARY = "Smith는 생활 코치입니다. 검진 보고서가 쓴 소견을 풀어 설명하고 생활 습관을 돕되, 진단·처방은 의료진의 몫입니다."
 
 
@@ -176,9 +212,12 @@ def topic_for(config: dict[str, Any], day: date) -> str:
 
 
 def assemble(ledger: health.Ledger, config: dict[str, Any], *, day: date, today: date, topic: str | None = None,
-             previous: dict[str, Any] | None = None, fitbit: dict[str, Any] | None = None) -> dict[str, Any]:
+             previous: dict[str, Any] | None = None, fitbit: dict[str, Any] | None = None,
+             client: dict[str, Any] | None = None, history: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     """The letter's data for `day`. `previous` is the last letter's snapshot (its actions are reviewed this week);
-    `fitbit` is the weekly activity summary once connected (None: estimated from the client's routine)."""
+    `fitbit` is the weekly activity summary once connected (None: estimated from the client's routine); `client` is
+    what the client sent (`health_log.inputs`: weekly reports and recent mail statements); `history` is the activity
+    of the earlier letters, newest first (for how many weeks in a row a guideline was missed)."""
     when = period(day)
     key = topic or topic_for(config, day)
     spec = TOPICS[key]
@@ -186,16 +225,28 @@ def assemble(ledger: health.Ledger, config: dict[str, Any], *, day: date, today:
     items = [item for item in (item_status(ledger, code) for code in spec["codes"]) if item is not None]
     constraints = [c.text for c in ledger.constraints]
     banned = banned_words(constraints)
+    reports = list((client or {}).get("reports") or [])
+    activity = fitbit if fitbit is not None else activity_estimate(ledger)
+    findings = topic_findings(ledger, spec["tracks"], spec.get("areas", ()))
+    supplements = supplement_totals(ledger)
+    low_sun = day.month in LOW_SUN_MONTHS
     return {
+        "selfreport": health_log.view(reports, day),
+        "statements": list((client or {}).get("statements") or []),
+        "supplements": supplements,
+        "protein": protein_guide(ledger, reports, day, banned),
+        "season": {"low_sun": low_sun, "note": LOW_SUN_NOTE if low_sun else None, "source": LOW_SUN_SOURCE if low_sun else None},
+        "streaks": unmet_streaks(activity, history or []),
+        "doctor_questions": doctor_questions(key, ledger, items, findings, supplements),
         "product": PRODUCT, "day": day, "today": today, "week_key": when.week_key, "week_start": when.week_start,
         "week_end": when.week_end, "kind": when.kind,
         "topic": {"key": key, "label": spec["label"], "axis": spec["axis"], "codes": list(spec["codes"]), "charts": list(spec["charts"])},
-        "goals": [_respecting(goal_row(ledger, g), banned) for g in goals],
+        "goals": [_respecting(_in_season(goal_row(ledger, g), low_sun), banned) for g in goals],
         "items": items,
         "constraints": constraints, "banned_words": sorted(banned),
         "series": {code: series_rows(ledger, code) for code in spec["codes"] if health.series(ledger, code)},
         "posture": posture_rows(ledger) if spec.get("posture") else [],
-        "findings": topic_findings(ledger, spec["tracks"]),
+        "findings": findings,
         "resolved_findings": [f.summary for f in ledger.findings if f.resolved_on is not None],
         "follow_ups": [{"track": f.track, "label": f.label, "summary": f.finding.summary, "on": f.finding.on, "due": f.due,
                         "days_left": f.days_left} for f in health.follow_ups(ledger, today)],
@@ -206,10 +257,10 @@ def assemble(ledger: health.Ledger, config: dict[str, Any], *, day: date, today:
         "regimen_notes": [n for n in health.interpretation_notes(ledger) if set(n["codes"]) & set(spec["codes"])],
         "routine": [{"activity": r.activity, "per_week": [r.per_week_min, r.per_week_max], "minutes": [r.minutes_min, r.minutes_max]}
                     for r in ledger.routine],
-        "activity": fitbit if fitbit is not None else activity_estimate(ledger),
+        "activity": activity,
         "previous_actions": list((previous or {}).get("actions") or []),
         "previous_week": (previous or {}).get("week_key"),
-        "fallback_actions": fallback_actions(key, banned),
+        "fallback_actions": fallback_actions(key, banned, low_sun=low_sun),
         "sources": list(GUIDANCE_SOURCES),
         "uncertain": sorted({plain(o.code) for o in ledger.observations if o.uncertain and o.code in spec["codes"]}),
         "prose": None, "failures": {},
@@ -234,10 +285,14 @@ def violates(text: str, banned: set[str]) -> bool:
     return any(w in text for w in banned)
 
 
-def fallback_actions(topic: str, banned: set[str]) -> list[dict[str, str]]:
-    """The topic's guideline actions with any that names a ruled-out food replaced by the topic's alternative."""
+def fallback_actions(topic: str, banned: set[str], *, low_sun: bool = False) -> list[dict[str, str]]:
+    """The topic's guideline actions with any that names a ruled-out food replaced by the topic's alternative, and in
+    the low-sun months the sunlight action replaced by a midday walk that does not claim vitamin D."""
     actions = []
     for action in FALLBACK_ACTIONS[topic]:
+        if low_sun and "햇빛" in action["what"]:
+            actions.append(dict(WINTER_WALK))
+            continue
         if violates(f"{action['what']} {action['amount']} {action['why']}", banned):
             alternative = FOOD_ALTERNATIVES.get(topic)
             if alternative and not violates(f"{alternative['what']} {alternative['amount']}", banned) and alternative not in actions:
@@ -245,6 +300,13 @@ def fallback_actions(topic: str, banned: set[str]) -> list[dict[str, str]]:
             continue
         actions.append(dict(action))
     return actions
+
+
+def _in_season(goal: dict[str, Any], low_sun: bool) -> dict[str, Any]:
+    """The vitamin D goal's public line without sunlight in the low-sun months."""
+    if low_sun and goal["key"] == "vitamin_d" and any(w in goal["do"] for w in SUN_WORDS):
+        goal["do"] = LOW_SUN_GOAL_DO
+    return goal
 
 
 def _respecting(goal: dict[str, Any], banned: set[str]) -> dict[str, Any]:
@@ -269,14 +331,22 @@ def item_status(ledger: health.Ledger, code: str, method: str | None = None) -> 
         chosen = "direct" if code == "ldl" and any(o.method == "direct" for o in rows) else rows[-1].method
         rows = [o for o in rows if o.method == chosen]
     window = rows[-TREND_WINDOW:]
-    return status_of(code, _obs(rows[-1]), _obs(rows[-2]) if len(rows) > 1 else None, len(rows),
-                     baseline=_obs(window[0]) if len(window) > 1 else None)
+    latest = _obs(rows[-1])
+    if latest["ref"] is None and latest["flag"] == "unknown":
+        # A value the client passed on without its report has no printed range: it is read against the range of the
+        # last report of the same series, and the letter says whose range that is (LDL told in chat, 2026-11-22).
+        earlier = next((o for o in reversed(rows[:-1]) if o.ref), None)
+        if earlier is not None:
+            latest["ref"], latest["ref_from"] = earlier.ref, earlier.on
+    return status_of(code, latest, _obs(rows[-2]) if len(rows) > 1 else None, len(rows),
+                     baseline=_obs(window[0]) if len(window) > 1 else None, history=[o.value for o in rows])
 
 
 def status_of(code: str, latest: dict[str, Any], previous: dict[str, Any] | None, count: int,
-              baseline: dict[str, Any] | None = None) -> dict[str, Any]:
+              baseline: dict[str, Any] | None = None, history: list[Decimal] | None = None) -> dict[str, Any]:
     """The trend and level words for one item from its latest, previous and baseline readings (dicts as `_obs` makes
-    them). `baseline` is the earliest of the last TREND_WINDOW readings (default: the previous one)."""
+    them). `baseline` is the earliest of the last TREND_WINDOW readings (default: the previous one); `history` is every
+    value of the series in date order, read for a steady climb and for a swing (see STREAK_MOVES, SWING_READINGS)."""
     baseline = baseline or previous
     low, high = parse_ref(latest["ref"])
     value = latest["value"]
@@ -292,7 +362,7 @@ def status_of(code: str, latest: dict[str, Any], previous: dict[str, Any] | None
     else:
         level = "unknown"
     better = BETTER.get(code, "range")
-    trend, delta = "single", None
+    trend, delta, band = "single", None, None
     if previous is not None and previous["value"] is not None:
         delta = value - previous["value"]
     if baseline is not None and baseline["value"] is not None:
@@ -313,9 +383,42 @@ def status_of(code: str, latest: dict[str, Any], previous: dict[str, Any] | None
             # The earlier reading is judged by its own report's range and flag, not today's (review 2026-10-25).
             was_inside = _inside(baseline)
             trend = "flat" if inside == was_inside else ("improving" if inside else "worsening")
+        values = list(history or [])
+        if trend == "flat" and better in ("down", "up") and _steady(values):
+            rose = values[-1] > values[-1 - STREAK_MOVES]
+            trend = "improving" if rose == (better == "up") else "worsening"
+        # Only for a value with a better direction: a titre or a count judged by its range alone has no "swing".
+        band = _swing(values, threshold, low, high) if better in ("down", "up") else None
+        if band is not None:
+            trend = "swinging"
     return {"code": code, "label": plain(code), "unit": latest["unit"], "latest": latest, "previous": previous, "count": count,
             "delta": delta, "trend": trend, "trend_word": TREND_WORDS[trend], "level": level, "level_word": LEVEL_WORDS[level],
-            "better": better, "ref": latest["ref"]}
+            "better": better, "ref": latest["ref"], "band": band}
+
+
+def _steady(values: list[Decimal]) -> bool:
+    """The last STREAK_MOVES moves all went the same way and add up to STREAK_SHARE_OF_VALUE of where they started."""
+    if len(values) <= STREAK_MOVES:
+        return False
+    recent = values[-1 - STREAK_MOVES:]
+    moves = [b - a for a, b in zip(recent, recent[1:])]
+    if not (all(m > 0 for m in moves) or all(m < 0 for m in moves)) or recent[0] == 0:
+        return False
+    return abs(recent[-1] - recent[0]) >= abs(recent[0]) * STREAK_SHARE_OF_VALUE
+
+
+def _swing(values: list[Decimal], threshold: Decimal, low: Decimal | None, high: Decimal | None) -> dict[str, Any] | None:
+    """The band the series moves in ({"low", "high", "readings"}) when it turned around SWING_TURNS times by a full
+    threshold within the last SWING_READINGS readings, the latest sits inside the earlier ones, and the band crosses a
+    limit of the reference range (a value that wobbles well inside its range is simply "그대로"); None otherwise."""
+    recent = values[-SWING_READINGS:]
+    if len(recent) < 4 or not min(recent[:-1]) <= recent[-1] <= max(recent[:-1]):
+        return None
+    if not any(limit is not None and min(recent) < limit < max(recent) for limit in (low, high)):
+        return None
+    signs = [1 if b > a else -1 for a, b in zip(recent, recent[1:]) if abs(b - a) >= threshold]
+    turns = sum(1 for a, b in zip(signs, signs[1:]) if a != b)
+    return {"low": min(recent), "high": max(recent), "readings": len(recent)} if turns >= SWING_TURNS else None
 
 
 def _inside(reading: dict[str, Any]) -> bool | None:
@@ -355,8 +458,9 @@ def series_rows(ledger: health.Ledger, code: str) -> list[dict[str, Any]]:
 
 
 def _obs(o: Any) -> dict[str, Any]:
+    # `stated`: the client passed the value on without its report (the source says so); the letter marks it.
     return {"code": o.code, "label": plain(o.code), "value": o.value, "text": o.text, "unit": o.unit, "ref": o.ref,
-            "on": o.on, "flag": o.flag, "method": o.method, "uncertain": o.uncertain}
+            "on": o.on, "flag": o.flag, "method": o.method, "uncertain": o.uncertain, "stated": o.source.startswith(STATED_SOURCE)}
 
 
 def posture_rows(ledger: health.Ledger) -> list[dict[str, Any]]:
@@ -366,17 +470,125 @@ def posture_rows(ledger: health.Ledger) -> list[dict[str, Any]]:
     return sorted(rows, key=lambda r: (r["on"], r["code"]))
 
 
-def topic_findings(ledger: health.Ledger, tracks: tuple[str, ...]) -> list[dict[str, Any]]:
-    """The topic's findings, newest first, with each track's history behind its latest reading."""
+def topic_findings(ledger: health.Ledger, tracks: tuple[str, ...], areas: tuple[str, ...] = ()) -> list[dict[str, Any]]:
+    """The topic's findings (its tracks, plus any finding filed under one of `areas`), newest first, with each track's
+    history behind its latest reading. `current` marks the latest reading of each (track, area): an older one was
+    superseded by the same exam's later result and is history, not something to act on (a 2023 "항체 음성, 예방접종"
+    after a 2025 "항체 양성"; letter review 2026-11-22)."""
+    chosen = [f for f in ledger.findings if f.track in tracks or f.area in areas]
+    newest: dict[tuple[str | None, str], date] = {}
+    for finding in chosen:
+        key = (finding.track, finding.area)
+        newest[key] = max(newest.get(key, finding.on), finding.on)
     rows = []
-    for finding in sorted(ledger.findings, key=lambda f: f.on, reverse=True):
-        if finding.track in tracks:
-            rows.append({"id": finding.id, "track": finding.track, "track_label": health.track_label(finding.track or "", finding),
-                         "area": finding.area, "summary": finding.summary, "detail": finding.detail, "on": finding.on,
-                         "severity": finding.severity, "follow_up_months": finding.follow_up_months,
-                         "recommendation": finding.recommendation, "resolved_on": finding.resolved_on,
-                         "resolved_note": finding.resolved_note})
+    for finding in sorted(chosen, key=lambda f: f.on, reverse=True):
+        rows.append({"id": finding.id, "track": finding.track, "track_label": health.track_label(finding.track or "", finding),
+                     "area": finding.area, "summary": finding.summary, "detail": finding.detail, "on": finding.on,
+                     "severity": finding.severity, "follow_up_months": finding.follow_up_months,
+                     "recommendation": finding.recommendation, "resolved_on": finding.resolved_on,
+                     "resolved_note": finding.resolved_note, "current": finding.on == newest[(finding.track, finding.area)]})
     return rows
+
+
+def supplement_totals(ledger: health.Ledger) -> list[dict[str, Any]]:
+    """One day's total of each label nutrient over what the client takes daily, with the products behind it and the
+    products whose label is not read yet (their share is unknown, so the total is "at least"). Facts from labels: the
+    letter never turns them into a dose."""
+    totals = []
+    for key, (label, unit) in health.NUTRIENTS.items():
+        parts = [(_short(r.name), dict(r.nutrients)[key]) for r in ledger.regimen if r.frequency == "daily" and key in dict(r.nutrients)]
+        known = [(name, amount) for name, amount in parts if amount is not None]
+        if not known:
+            continue
+        totals.append({"key": key, "label": label, "unit": unit, "per_day": sum((a for _, a in known), Decimal(0)),
+                       "from": [{"name": name, "amount": amount} for name, amount in known],
+                       "unread": [name for name, amount in parts if amount is None], "reference": SUPPLEMENT_REFERENCE.get(key)})
+    return totals
+
+
+def _short(name: str) -> str:
+    return re.sub(r"\(.*?\)", "", name).strip() or name
+
+
+def protein_guide(ledger: health.Ledger, reports: list[dict[str, Any]], day: date, banned: set[str]) -> dict[str, Any] | None:
+    """Grams of protein a day and a meal for the client's weight (PROTEIN_PER_KG), from the latest weight they reported
+    or the last check-up's; None without a weight or without a normal kidney filtration value on file."""
+    kidney = item_status(ledger, "egfr")
+    if kidney is None or kidney["latest"]["flag"] != "normal":
+        return None
+    told = [r for r in reports if r["on"] <= day and r["weight_kg"] is not None]
+    measured = [o for o in health.series(ledger, "weight") if o.value is not None]
+    if told and (not measured or told[-1]["on"] >= measured[-1].on):
+        weight, on = told[-1]["weight_kg"], told[-1]["on"]
+    elif measured:
+        weight, on = measured[-1].value, measured[-1].on
+    else:
+        return None
+    day_low, day_high = (_round5(weight * share) for share in PROTEIN_PER_KG)
+    return {"weight_kg": weight, "weight_on": on, "per_day_g": [day_low, day_high],
+            "per_meal_g": [_round5(Decimal(day_low) / 3), _round5(Decimal(day_high) / 3)],
+            "foods": [{"food": food, "protein_g": grams} for food, grams in PROTEIN_FOODS if not violates(food, banned)],
+            "source": PROTEIN_SOURCE}
+
+
+def _round5(value: Decimal) -> int:
+    return int((value / 5).to_integral_value(rounding="ROUND_HALF_UP") * 5)
+
+
+def unmet_streaks(activity: dict[str, Any], history: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Guidelines the wearable has shown below the line for UNMET_STREAK_WEEKS letters in a row or more, this week
+    included: {"key", "label", "weeks", "mine", "guide"}. Estimated weeks (no wearable) end a streak: nothing was
+    measured."""
+    def level(week: dict[str, Any], key: str) -> str | None:
+        if not week or week.get("source") != "fitbit":
+            return None
+        return next((s.get("level") for s in week.get("signals", []) if s.get("key") == key), None)
+
+    found = []
+    for key, label in (("strength", "근력 운동"), ("sedentary", "앉아 있는 시간")):
+        weeks = 0
+        for week in [activity, *history]:
+            if level(week, key) not in ("serious", "warning"):
+                break
+            weeks += 1
+        if weeks >= UNMET_STREAK_WEEKS:
+            signal = next(s for s in activity["signals"] if s["key"] == key)
+            found.append({"key": key, "label": label, "weeks": weeks, "mine": signal["mine"], "guide": signal["guide"]})
+    return found
+
+
+def doctor_questions(topic: str, ledger: health.Ledger, items: list[dict[str, Any]], findings: list[dict[str, Any]],
+                     supplements: list[dict[str, Any]]) -> list[dict[str, str]]:
+    """Questions for the client's next visit that this week's topic raises, written by code from the ledger: what a
+    coach may not decide (a target, a test, a supplement's amount) goes to the clinician as a question with the facts
+    beside it (health design §1). {"ask", "why"}."""
+    by_code = {i["code"]: i for i in items}
+    questions: list[dict[str, str]] = []
+    if topic == "vascular" and "ldl" in by_code:
+        carotid = next((f for f in findings if f["track"] == "carotid-us" and f["current"] and f["severity"] != "normal"
+                        and f["resolved_on"] is None), None)
+        questions.append({"ask": "제 LDL 목표 수치는 얼마로 잡아야 합니까?"
+                                 + (f" 검진의 경동맥 초음파에 '{safe_text(carotid['summary'])}' 소견이 있습니다." if carotid else ""),
+                          "why": "LDL 목표는 사람마다 위험도에 따라 다르게 잡습니다(이상지질혈증 진료지침 2022)."})
+        if not health.series(ledger, "apob") and not health.series(ledger, "lpa"):
+            questions.append({"ask": "콜레스테롤 입자 수(ApoB)나 유전형 콜레스테롤(Lp(a))을 한 번 재 볼 필요가 있습니까?",
+                              "why": "Lp(a)는 평생 한 번 재 보기를 권하는 지침이 있습니다(유럽심장학회·유럽동맥경화학회 2019)."})
+    if topic == "nutrition-gut":
+        vitamin_d = by_code.get("vitamin_d")
+        total = next((t for t in supplements if t["key"] == "vitamin_d_iu"), None)
+        if vitamin_d is not None and vitamin_d["level"] == "out" and total is not None:
+            questions.append({"ask": f"영양제 라벨 합계로 비타민 D를 하루 {total['per_day']:,.0f}IU 먹고 있고 최근 검사 값은 "
+                                     f"{vitamin_d['latest']['text']} {vitamin_d['unit']}입니다. 지금 양을 그대로 가도 됩니까?",
+                              "why": "영양제의 양을 바꾸는 것은 의사·약사가 정할 일이라 사실만 가져갑니다."})
+        calcium = by_code.get("calcium")
+        low, high = parse_ref(calcium["ref"]) if calcium is not None else (None, None)
+        takes_calcium = any("calcium_mg" in dict(r.nutrients) for r in ledger.regimen)
+        if (calcium is not None and low is not None and high is not None and takes_calcium
+                and calcium["latest"]["value"] >= high - (high - low) * TREND_SHARE_OF_SPAN):
+            questions.append({"ask": f"칼슘이 {calcium['latest']['text']}로 참고 범위 상한({high}) 가까이에 있습니다. 칼슘이 든 영양제를 "
+                                     f"계속 먹어도 됩니까? 다음 검사에 칼슘을 넣어 주실 수 있습니까?",
+                              "why": f"마지막 칼슘 검사는 {calcium['latest']['on']:%Y년 %m월}입니다."})
+    return questions
 
 
 def trait_rows(ledger: health.Ledger, words: tuple[str, ...]) -> list[dict[str, Any]]:
@@ -437,14 +649,21 @@ def payload(data: dict[str, Any]) -> dict[str, Any]:
         if o is None:
             return None
         return {"on": o["on"].isoformat(), "value": o["text"], "unit": o["unit"], "ref": o["ref"], "flag": o["flag"],
-                **({"method": o["method"]} if o.get("method") else {})}
+                **({"method": o["method"]} if o.get("method") else {}),
+                **({"told_by_client_without_report": True} if o.get("stated") else {}),
+                **({"ref_borrowed_from_report_of": o["ref_from"].isoformat()} if o.get("ref_from") else {})}
 
     def status(s: dict[str, Any] | None) -> dict[str, Any] | None:
         if s is None:
             return None
         return {"code": s["code"], "label": s["label"], "latest": obs(s["latest"]), "previous": obs(s["previous"]),
                 "measurements": s["count"], "trend": s["trend"], "trend_word": s["trend_word"], "level": s["level"],
-                "level_word": s["level_word"], "better": s["better"], **({"device": s["device"]} if s.get("device") else {})}
+                "level_word": s["level_word"], "better": s["better"], **({"device": s["device"]} if s.get("device") else {}),
+                **({"band": {"low": str(s["band"]["low"]), "high": str(s["band"]["high"]), "readings": s["band"]["readings"]}}
+                   if s.get("band") else {})}
+
+    report = data["selfreport"]
+    protein = data["protein"]
     return {
         "week": data["week_key"], "letter_day": data["day"].isoformat(), "kind": data["kind"],
         "topic": data["topic"],
@@ -456,7 +675,7 @@ def payload(data: dict[str, Any]) -> dict[str, Any]:
                      "side": p["side"]} for p in data["posture"]],
         "findings": [{"on": f["on"].isoformat(), "exam": safe_text(f["track_label"]), "summary": safe_text(f["summary"]),
                       "severity": f["severity"], "recommendation": safe_text(f["recommendation"])}
-                     for f in data["findings"] if f["resolved_on"] is None],
+                     for f in data["findings"] if f["resolved_on"] is None and f["current"]],
         "follow_ups": [{"exam": safe_text(f["label"]), "due": f["due"].isoformat(), "days_left": f["days_left"]} for f in data["follow_ups"]],
         "genetics_reference_only": [{"trait": safe_text(t["trait"]), "grade": t["grade"] or t["result"], "risk_alleles": t["risk_alleles"],
                                      "alleles_total": t["alleles_total"], "korean_mean": t["korean_mean"]} for t in data["genetics"]],
@@ -470,4 +689,23 @@ def payload(data: dict[str, Any]) -> dict[str, Any]:
         # What the client told Smith to respect in every suggestion (an allergy, a food they do not eat): the model
         # must honour it, and code checks every action and line against it (client mail 2026-10-25).
         "client_constraints": [safe_text(c) for c in data["constraints"]],
+        # What the client wrote in recent mail replies about their body and habits, in their words (letter review
+        # 2026-11-22: a weight told on a Monday was missing from the next Sunday's letter).
+        "client_statements": [{"on": s["on"], "text": safe_text(s["text"])} for s in data["statements"]],
+        "weekly_self_report": {
+            "latest": {field: {"value": str(v["value"]), "on": v["on"].isoformat(),
+                               "previous": None if v["previous"] is None else {"value": str(v["previous"]["value"]),
+                                                                                "on": v["previous"]["on"].isoformat()}}
+                       for field, v in report["latest"].items()},
+            "reported_this_week": report["reported_this_week"], "weeks_silent": report["weeks_silent"]},
+        "supplement_totals": [{"nutrient": t["label"], "per_day": f"{t['per_day']:f} {t['unit']}",
+                               "from": [f"{safe_text(p['name'])} {p['amount']:f}" for p in t["from"]],
+                               "label_not_read": [safe_text(n) for n in t["unread"]],
+                               "reference": (t["reference"] or {}).get("source")} for t in data["supplements"]],
+        "protein_guide": None if protein is None else {
+            "weight_kg": str(protein["weight_kg"]), "per_day_g": protein["per_day_g"], "per_meal_g": protein["per_meal_g"],
+            "foods": protein["foods"], "source": protein["source"]},
+        "season_note": data["season"]["note"],
+        "unmet_streaks": data["streaks"],
+        "doctor_questions_shown_by_code": [q["ask"] for q in data["doctor_questions"]],
     }

@@ -93,15 +93,15 @@ def _preview(args: argparse.Namespace, folder: Path, today: date) -> int:
     if args.topic and args.topic not in health_letter.TOPICS:
         print(f"unknown topic; choose from {', '.join(health_letter.TOPICS)}")
         return 2
-    from smith import health_send
-
-    from smith import fitbit
+    from smith import fitbit, health_log, health_send
 
     ledger = health.load(folder)
     now = datetime.now(timezone.utc)
+    letters = health_send.earlier_letters(args.db, today)
     data = health_letter.assemble(ledger, config, day=today, today=today, topic=args.topic,
-                                  previous=health_send.previous_snapshot(args.db, today),
-                                  fitbit=fitbit.weekly_summary(folder, today - timedelta(days=7), today - timedelta(days=1)))
+                                  previous=letters[0] if letters else None,
+                                  fitbit=fitbit.weekly_summary(folder, today - timedelta(days=7), today - timedelta(days=1)),
+                                  client=health_log.inputs(folder, today), history=health_send.activity_history(letters))
     if args.model:
         _with_model(args.db, config, data, now, today)
     subject, html, text = health_html.render(data, inline=True)   # Charts as data URIs: the file opens on its own.
