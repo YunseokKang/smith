@@ -411,13 +411,12 @@ class NarrativeTests(unittest.TestCase):
             uses = [row[0] for row in conn.execute("SELECT use_case FROM advice_runs")]
             final = ledger.latest_advice(conn, use_case=narrative.FINAL_USE_CASE)["content"]
         self.assertEqual(uses, ["report-narrative", narrative.FINAL_USE_CASE])
-        # The Korean corrections travel with the narrative as sent and into the footer (report design §34).
+        # The Korean corrections travel with the narrative as sent and into the system notes (report design §34), and
+        # never into the mail the client reads (user decision 2026-11-22: Smith's own bookkeeping).
         self.assertEqual(final["korean"], data["narrative"]["status"]["korean"])
         self.assertEqual(set(final["korean"]), {"tidied", "flagged", "remaining"})   # No reader configured: no count.
-        self.assertTrue(any(n.startswith("한국어 교정: ") for n in report_html.system_notes(data)))
-        footer = render(data)[1].rsplit("Smith는 조회 전용 자문입니다", 1)[0][-900:]  # In the mail itself, not only the notes.
-        self.assertIn("한국어 교정: 고정 수정 0건, 재작성 요청 0건, 남은 것 0건<", footer)
-        self.assertNotIn("첫 독자", footer)
+        self.assertTrue(any(n.startswith("한국어 교정: 고정 수정 0건, 재작성 요청 0건, 남은 것 0건") for n in report_html.system_notes(data)))
+        self.assertNotIn("한국어 교정", render(data)[1])
         # A themed day sends one insight: the record of what was sent (read by mail answers) holds that one only.
         data = self.data()
         data["kind"] = "rates"
@@ -497,9 +496,13 @@ class NarrativeTests(unittest.TestCase):
         self.assertEqual((policy["core"], policy["single"], policy["reserve"]), ("ok", "ok", "breach"))
         _, html = render(data)
         for text in ("보유 종목 점검", "Smith의 투자 전략 · 주식 전체", "추가 매수 고려", "전제 조건",
-                     "투자 원칙과 우리 집 투자 기준", "근거 원칙", "VOO (넓은 지수펀드)",
+                     "투자 원칙과 우리 집 투자 기준", "이 레터의 의견이 기댄 원칙", "VOO (넓은 지수펀드)",
                      'href="https://www.berkshirehathaway.com/letters/1996.html"'):
             self.assertIn(text, html)
+        # The strategy and the opinion both cite BUF-INDEX: its link prints once for the letter, not on each card
+        # (letter review 2026-11-22: nine cards of the markets letter named the same investors).
+        self.assertEqual(html.count("letters/1996.html"), 1)
+        self.assertNotIn("근거 원칙", html)
         self.assertTrue(any("종목 조사: 보유 종목 1개" in n for n in report_html.system_notes(data)))
         data["kind"] = "thursday"
         _, html = render(data)

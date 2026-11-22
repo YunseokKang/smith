@@ -259,6 +259,9 @@ class PublishTests(Fixture):
         self.assertIn("기준금리는 2.50%로 유지됐습니다.", mail["text"])
         self.assertIn("이 문장을 레터에서 찾지 못했습니다", mail["text"])
         self.assertIn("목요일 금리·대출", mail["html"])
+        # What to add and drop is numbered, so a development session can be told which one to carry out.
+        self.assertIn("- 더하기 1 · 목요일 금리·대출: 다음 금통위 날짜", mail["text"])
+        self.assertIn("- 빼기 1 · ", mail["text"])
         self.assertEqual(self.payload["measures"]["period_weeks"], 2)
         with closing(ledger.connect_read_only(self.db)) as conn:
             stored = ledger.daily_snapshot(conn, letter_review.run_key(SUNDAY))

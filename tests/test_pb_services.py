@@ -2,6 +2,7 @@
 stress test, the guilt-free spending room, the peer benchmark research topic and the behavioural-shield
 prompts. Synthetic household; every figure is checked against hand arithmetic. The second class holds the
 first review's counterexamples."""
+import dataclasses
 import json
 import unittest
 from datetime import date, datetime, timezone
@@ -291,12 +292,17 @@ class BenchmarkAndShieldTests(unittest.TestCase):
                "owners": [{"id": "self"}], "records": RECORDS[:1]}
         ledger.apply_import(conn, parse_import(json.dumps(doc)), recorded_at=AT)
         view = load_view(conn, as_of=AT, known_at=AT)
-        overview = [t for t in research.topics(view, "overview") if "또래" in t.title]
+        # Once a month (user decision 2026-11-22): an overview made in the month's first seven days asks, later ones
+        # do not, so the yearly survey is not repeated every Monday.
+        first = dataclasses.replace(view, as_of=AT.replace(day=7))
+        overview = [t for t in research.topics(first, "overview") if "또래" in t.title]
         self.assertEqual(len(overview), 1)
         self.assertIn("연령대별", overview[0].question)                    # Age bands in general, not the client's.
         self.assertIn("가계금융복지조사", overview[0].question)
+        later = dataclasses.replace(view, as_of=AT.replace(day=8))
+        self.assertEqual([t for t in research.topics(later, "overview") if "또래" in t.title], [])
         for kind in (None, "monday", "thursday", "life", "markets"):      # Not the original kinds either.
-            self.assertEqual([t for t in research.topics(view, kind) if "또래" in t.title], [], kind)
+            self.assertEqual([t for t in research.topics(first, kind) if "또래" in t.title], [], kind)
 
     def test_prompts_name_the_behavioural_shield_and_the_new_inputs(self):
         self.assertIn("Behavioural shield", adviser.SYSTEM_PROMPT)
@@ -306,7 +312,7 @@ class BenchmarkAndShieldTests(unittest.TestCase):
         self.assertIn("left_to_spend", narrative.SYSTEM_PROMPT)
         self.assertNotIn("room_with_goals", narrative.SYSTEM_PROMPT)
         self.assertEqual((adviser.PROMPT_VERSION, qa.PROMPT_VERSION, narrative.PROMPT_VERSION),
-                         ("advice-v10", "mail-answer-v21", "narrative-v47"))
+                         ("advice-v10", "mail-answer-v21", "narrative-v48"))
         self.assertIn("spending-room", proposals.RULE_KEYS)
 
 

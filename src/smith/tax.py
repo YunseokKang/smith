@@ -30,6 +30,9 @@ SOURCES = {
     # Checked 2026-11-21 against the text in force from 2026-07-01 (the rest of the table: RULES_CHECKED).
     "pension_income": ("소득세법 제47조의2(연금소득공제)·제14조·제64조의4(사적연금 분리과세)·제129조(원천징수세율)",
                        "https://www.law.go.kr/법령/소득세법/제47조의2"),
+    # A government proposal, not law: named beside the home capital-gains estimates (GAINS_PENDING). Read 2026-11-22.
+    "gains_reform": ("재정경제부 2026년 세제개편안(정책브리핑 2026-08-03, 정부안)",
+                     "https://www.korea.kr/news/policyNewsView.do?newsId=148969278"),
 }
 MARRIAGE_CREDIT = Decimal(500_000)    # Per person, once, for marriages registered in 2024-2026.
 # Pension accounts (소득세법 제59조의3): credit base 6M for pension savings, 9M with IRP; 13.2% effective
@@ -58,6 +61,16 @@ CGT_BRACKETS = ((14_000_000, "0.06", 0), (50_000_000, "0.15", 1_260_000), (88_00
                 (150_000_000, "0.35", 15_440_000), (300_000_000, "0.38", 19_940_000), (500_000_000, "0.40", 25_940_000),
                 (1_000_000_000, "0.42", 35_940_000), (None, "0.45", 65_940_000))
 CGT_BASIC_DEDUCTION = Decimal(2_500_000)
+# The 2026 tax bill (announced 2026-08-03) would turn the long-term deduction from holding years to residence years
+# and cap the deducted amount, for sales from GAINS_PENDING_FROM after a year's deferral. Its figures kept moving in
+# the reports of November 2026 and it was not law on 2026-11-22, so it is named beside every estimate, not computed
+# (letter review 2026-11-22: the weekly briefs carried it and no letter said it; the household plans to sell in
+# 2028). The law watch (FR-54) tells the report when 소득세법 changes: compute the new rule then and drop this.
+GAINS_PENDING_FROM = 2028
+GAINS_PENDING = ("정부의 2026년 세제개편안은 양도세 장기보유특별공제(집을 오래 가진 만큼 차익에서 빼 주는 공제)를 "
+                 f"{GAINS_PENDING_FROM}년부터 보유 기간이 아니라 거주 기간 중심으로 바꾸고 공제액에 상한을 두는 내용이며, 아직 법이 "
+                 f"아닙니다. 이 양도세 추정은 현행법 기준이라, 법이 확정되면 {GAINS_PENDING_FROM}년 이후에 파는 집의 세금을 새 기준으로 "
+                 "다시 계산합니다.")
 # Earned income (소득세법 제47조): the employment-income deduction by band of gross pay (band upper bound,
 # rate), capped at 20M won; the taxable base then meets the same basic rates as above (제55조).
 EARNED_DEDUCTION = ((5_000_000, "0.7"), (15_000_000, "0.4"), (45_000_000, "0.15"), (100_000_000, "0.05"), (None, "0.02"))
@@ -476,6 +489,7 @@ def notes(t: dict[str, Any], guards: list[tuple[str, dict[str, Any]]] = ()) -> l
              f"{short_won(MARRIAGE_CREDIT)}의 혼인 세액공제(생애 1회)를 받을 수 있어, 올해 안에 신고하실지도 함께 따져 볼 만합니다."),
             "주택 이전 계획을 정하기 전", "세법 기준(실행 전 세무사·은행 상담 권장)", household=True))
     year = t["year"]
+    estimated_from = len(found)
     for home in t["home_records"]:
         if home["value"] is None or not home["acquired_price"] or not home["acquired_year"]:
             continue
@@ -522,6 +536,11 @@ def notes(t: dict[str, Any], guards: list[tuple[str, dict[str, Any]]] = ()) -> l
                  "중요합니다."),
                 "주택 이전 순서를 정하기 전", "계산(취득가·평가액 기준) + 세법 기준(세무사 확인 권장)",
                 household=home["owner"] != "self"))
+    if len(found) > estimated_from:
+        # Every estimate above is today's law; a sale in or after GAINS_PENDING_FROM may meet the proposed rule.
+        found.append(Note(
+            f"{GAINS_PENDING_FROM}년부터 집을 팔 때의 양도세 공제가 바뀔 수 있습니다", GAINS_PENDING,
+            "국회에서 세법이 확정될 때", "정부 2026년 세제개편안(재정경제부 2026-08-03 발표, 아직 법 아님)", household=True))
     for owner, value, occupancy in own:
         if value is not None and value > HIGH_VALUE_HOME and not any(
                 h["owner"] == "self" and h["acquired_price"] for h in t["home_records"]):

@@ -1451,6 +1451,10 @@ class MailRequestTests(Upgrade):
         self.assertIn("비과세 추정", proposal.certainty)
         page = render(data)[1]
         self.assertIn("1세대 1주택 비과세 기준의 양도세를 뺀 값, 요건을 못 갖추면 일반 과세로 약", page)
+        # The sale is planned for 2029 and the proposed residence-based deduction would start in 2028: the proceeds
+        # say they rest on today's law (letter review 2026-11-22), and so does a tax note beside the estimates.
+        self.assertIn("거주 기간 중심으로 바꾸고 공제액에 상한을 두는 내용이며, 아직 법이 아닙니다", page)
+        self.assertEqual([n.household for n in data["advice"]["tax_notes"] if n.body == tax.GAINS_PENDING], [True])
         self.assertFalse(any(r.key == "residence" for r in data["requests"]))
         # Without the residence on record: the general case leads, the client is asked for the years.
         before = self.report("property")

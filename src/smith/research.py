@@ -30,11 +30,12 @@ from smith import editions, headless, holdings, ledger, sources
 from smith.payload import LedgerView, check_outbound, mask_identifiers
 from smith.records import Kind
 
-PROMPT_VERSION = "research-v4"  # v4: no personal page as the source of a forecast or of results (report design §48); v3: the rates topic asks for the latest meeting's vote and the governor's guidance.
+PROMPT_VERSION = "research-v5"  # v5: the pension topic also asks for the retirement-pension rules (risky-asset cap, payout), the peer benchmark once a month (letter review 2026-11-22); v4: no personal page as the source of a forecast or of results (report design §48); v3: the rates topic asks for the latest meeting's vote and the governor's guidance.
 MODEL = headless.MODEL
 BUDGET_USD = "10.00"
 TIMEOUT_SECONDS = 1800
-KINDS = ("fact", "policy", "forecast", "opinion")
+BENCHMARK_DAYS = 7   # The peer benchmark is asked on an overview made on these first days of a month: once a month.
+KINDS =("fact", "policy", "forecast", "opinion")
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f​-‏ -‮⁠-⁩﻿]+")
 _DATE = re.compile(r"\d{4}-\d{2}(?:-\d{2})?")  # Some policy pages give only the month.
 MAX_ITEM_AGE = timedelta(days=730)  # Older findings are history, not this week's evidence.
@@ -180,8 +181,11 @@ def topics(view: LedgerView, kind: str | None = None, target_regions: tuple[str,
                       "1주택자·일시적 2주택·혼인 관련 주택 세제(양도소득세 비과세, 취득세, 종합부동산세)의 현행 기준과 "
                       "최근 개정 또는 개정안"))
     if any(r.fields.get("account_type") in ("pension_savings", "irp", "isa") for r in assets):
+        # The second half since the letter review of 2026-11-22: the government's retirement-pension plan (the IRP's
+        # risky-asset cap, payout by default as a pension) never reached a brief while the question asked for tax only.
         found.append(("pension_tax", "연금·절세 계좌",
-                      "연금저축·IRP·ISA 세제 혜택(세액공제 한도·공제율·납입 한도)의 현행 기준과 개정 동향"))
+                      "연금저축·IRP·ISA 세제 혜택(세액공제 한도·공제율·납입 한도)의 현행 기준과 개정 동향, 퇴직연금·IRP 운용 규제"
+                      "(위험자산 투자 한도)와 연금 수령 제도의 개편 동향"))
     # The vote split and the governor's forward guidance are what a bank's same-day note leads with (report design
     # §28); the deterministic side (the rate's steps, the next meeting) comes from the stored series and calendar.
     found.append(("rates", "금리 전망", "한국은행 기준금리 결정과 향후 경로 전망(가장 최근 금융통화위원회 결정의 표결이 만장일치였는지, "
@@ -198,8 +202,11 @@ def topics(view: LedgerView, kind: str | None = None, target_regions: tuple[str,
     wanted = editions.research_categories(kind)
     # Peer positioning (report design §16.4), only for an edition that asks for it (the overview): the
     # official survey by age band in general, so the question reveals nothing about this household; the
-    # narrative, which knows the client's age, reads off the band.
-    if wanted is not None and "benchmark" in wanted:
+    # narrative, which knows the client's age, reads off the band. Once a month (user decision 2026-11-22): the survey
+    # is yearly and the overview said the same thing every Monday, so only an overview made in the month's first
+    # seven days (the month's first weekly overview) asks. The view's date decides, so the research and the report
+    # that pins its brief derive the same topic set.
+    if wanted is not None and "benchmark" in wanted and view.as_of.day <= BENCHMARK_DAYS:
         found.append(("benchmark", "또래 가구의 자산·소득 분포",
                       "통계청·한국은행·금융감독원 가계금융복지조사 최신 결과: 가구주 연령대별(30대·40대 등) 가구의 순자산과 "
                       "경상소득의 평균·중앙값, 분위 경계값(상위 10%·20% 등), 조사 기준 연도와 발표일"))

@@ -237,6 +237,54 @@ class LayoutTests(unittest.TestCase):
         self.assertNotIn("소액 종목", page)                       # One small holding left: it keeps its card too.
         self.assertIn("비상금 3개월분을 먼저 채운 뒤에 삽니다.", page)
 
+    def test_a_later_letter_of_the_month_gives_only_what_changed_in_the_holdings(self):
+        """Letter review 2026-11-22, finding 5: the markets letter ran to 494 lines on a phone, the same table and the
+        same cards every week. The month's first letter keeps the whole review; a later one gives a card to a new or
+        changed opinion, one line to an opinion the last letter already gave, and the holds by name."""
+        data = self.built["markets"]
+        key = {p["name"]: p["key"] for p in data["holdings"]["positions"]}
+        opinion = {"stance": "exit", "reason": "첫 문장입니다. 둘째 문장입니다.", "alternative": "예금으로 옮깁니다.",
+                   "condition": "", "reconsider": "실적이 돌아서면 다시 봅니다.", "links": [], "by_code": False}
+        hold = {**opinion, "stance": "hold", "reason": "그대로 둡니다. 유지의 둘째 문장입니다.", "alternative": ""}
+        story = {"holdings": {key["BIG"]: {**opinion, "stance": "trim"}, key["MID"]: opinion, key["TINYA"]: hold,
+                              key["TINYB"]: hold}}
+        last = {key["BIG"]: "trim", key["MID"]: "hold", key["TINYA"]: "hold"}   # MID turned from hold to exit.
+        week = {**data, "series_last": AT - timedelta(days=7), "previous_opinions": last}
+
+        def section(report, **extra):
+            return report_html._holdings(report, story, True, quantities=False, since_last=True, **extra)
+        later = section(week)
+        self.assertIn("지난 레터와 같은 의견 1개", later)                 # BIG: the same trim, one line.
+        self.assertEqual(later.count("예금으로 옮깁니다."), 1)            # MID alone has a card: its opinion changed.
+        self.assertEqual(later.count("둘째 문장입니다."), 1)
+        self.assertIn("유지 의견 2개</b> · TINYA, TINYB", later)
+        self.assertNotIn("유지의 둘째 문장", later)
+        self.assertNotIn("수익률 · 의견", later)                          # The table of every holding waits for next month.
+        self.assertIn("종목별 표와 유지 의견의 근거는 매달 첫 투자·시장 레터에 싣습니다. 그 전에 필요하시면 답장으로", later)
+        self.assertNotIn("답장으로", section({**week, "audience": "partner"}))   # The spouse's replies are not answered.
+        # The month's first letter, a letter with no earlier opinions to compare, and any other caller: the whole review.
+        whole = [section({**week, "series_last": None}), section({**week, "previous_opinions": None}),
+                 section({**week, "series_last": AT - timedelta(days=21)}),
+                 report_html._holdings(week, story, True, quantities=False)]
+        for page in whole:
+            self.assertIn("수익률 · 의견", page)
+            self.assertEqual(page.count("예금으로 옮깁니다."), 2)          # BIG and MID both keep their cards.
+            self.assertNotIn("지난 레터와 같은 의견", page)
+        # A precondition is never cut to one line, and an opinion code wrote in the model's place keeps its card.
+        bound = {**story["holdings"], key["BIG"]: {**opinion, "stance": "add", "condition": "비상금을 먼저 채운 뒤에 삽니다."}}
+        page = report_html._holdings({**week, "previous_opinions": {**last, key["BIG"]: "add"}}, {"holdings": bound}, True,
+                                     quantities=False, since_last=True)
+        self.assertIn("비상금을 먼저 채운 뒤에 삽니다.", page)
+        self.assertNotIn("지난 레터와 같은 의견", page)
+        # A holding without an opinion would vanish with the table, where "의견 없음" is said: the table stays.
+        partial = {"holdings": {k: v for k, v in story["holdings"].items() if k != key["TINYB"]}}
+        page = report_html._holdings(week, partial, True, quantities=False, since_last=True)
+        self.assertIn("수익률 · 의견", page)
+        self.assertIn("의견 없음", page)
+        # Without the model's opinions the table stays: its figures are all the section has.
+        coded = {"holdings": {key["BIG"]: {**opinion, "stance": "trim", "by_code": True}}}
+        self.assertIn("수익률 · 의견", report_html._holdings(week, coded, True, quantities=False, since_last=True))
+
     def test_no_table_in_a_themed_letter_is_wider_than_a_phone(self):
         # Four columns of short cells is what a 375px screen holds (the markets, property and tax letters each had a
         # five- or six-column table that widened the whole letter).

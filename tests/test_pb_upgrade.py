@@ -5,12 +5,14 @@ the prose rules (rounded amounts, no internal vocabulary, no alarm banner, syste
 Synthetic household; every figure is checked against hand arithmetic."""
 import json
 import unittest
-from datetime import datetime, timedelta, timezone
+from contextlib import closing
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 
 from smith import delivery, ledger, narrative, proposals, report_html, stress
+from smith.fmt import short_won
 from smith.importer import parse_import
-from smith.payload import load_view
+from smith.payload import load_view, won
 from smith.report_data import build_report
 from smith.report_html import render
 
@@ -101,6 +103,10 @@ class CalculatorTests(Upgrade):
         self.assertIn("초과분부터 정리하면", reserve.why)                             # 47.5M of excess covers the 27.4M gap.
         self.assertNotIn("매월 여유 자금을 먼저 비상금에", reserve.effect)
         room = data["advice"]["spending_room"]
+        # One monthly figure in the letter, the surplus cards' 남는 돈 (after every standing transfer): the letter of
+        # 2026-11-21 gave a larger "매월 여유" here, counted before the investing transfers (letter review, finding 3).
+        self.assertIn(f"그 이체 뒤에 매월 남는 {short_won(room['surplus'])}도 비상금에 묶이지 않습니다.", reserve.effect)
+        self.assertNotIn("매월 여유", reserve.effect)
         self.assertEqual(dict(room["committed"])["비상금 채우기"], Decimal(0))         # Nothing from the surplus.
         self.assertEqual(room["reserve_swap"], swap["gap"])
         page = render(data)[1]
@@ -252,6 +258,23 @@ class CalculatorTests(Upgrade):
         page = render(data)[1]
         self.assertIn("가구 통합", page)
         self.assertIn("본인 자원", page)                              # The client-only tier stays a table column.
+        # The gap is what is missing after the homes' sale, the stocks and the pay (letter review 2026-11-22, finding 1:
+        # "부족분은 두 채 매도 대금으로 메우는 계획이 현실적" counted the same money twice), so it names what can fill it.
+        counts = "두 분이 가진 집의 순자산(시세에서 대출과 보증금을 뺀 금액)과 금융자산, 지금 속도의 저축, 예정된 성과급·주식 보상"
+        self.assertEqual(proposals.home_gap_counts(home), counts)
+        self.assertIn(f"{counts}을 모두 넣고도 모자라는 금액이라, 집이나 주식을 판 돈으로 다시 메울 수는 없습니다. 새 집 담보대출을 쓰거나 "
+                      "목표 가격·시점을 조정해 메워야 하며", track.detail)
+        self.assertNotIn("주택 매도 순서로 메우는", track.detail)
+        self.assertIn(f"{counts}을 모두 넣고도 약 <b>", page)
+        self.assertEqual(proposals.home_gap_counts({**home, "available_household_with_pay": None}), counts.rsplit(", ", 1)[0])
+        self.assertEqual(proposals.home_gap_counts({**home, "available_household": None, "available_household_with_pay": None}),
+                         "본인 집의 순자산(시세에서 대출과 보증금을 뺀 금액)과 금융자산, 지금 속도의 저축")
+        view = load_view(self.conn, as_of=AT, known_at=AT)
+        self.assertEqual(narrative.build_payload(view, data, None)["sector_metrics"]["home_plan"]["gap_left_after"], counts)
+        self.assertIn("never write that selling a home, selling stocks or", narrative.SYSTEM_PROMPT)
+        # Finding 4: a rule change keeps the scope and the date its source gives.
+        self.assertIn("its effective date, and apply it to this household only as far as the input shows the scope fits",
+                      narrative.SYSTEM_PROMPT)
 
     def test_the_employer_stock_gets_a_trim_schedule_and_never_reads_no_opinion(self):
         data = self.report("markets")
@@ -264,13 +287,13 @@ class CalculatorTests(Upgrade):
         self.assertEqual(trim.priority, 1)                                           # The employer's stock: act now.
         self.assertIn("4분기에 걸쳐", trim.title)
         self.assertIn("이중 집중", trim.why)
-        self.assertIn("받는 즉시 전부 지수펀드로 분산", trim.effect)
         view = load_view(self.conn, as_of=AT, known_at=AT)
         payload = narrative.build_payload(view, data, None)
         held = {h["symbol"]: h for h in payload["holdings"]}
         self.assertTrue(held["005930"]["employer_stock"] and held["005930"]["must_opine"])
         self.assertFalse(held["VOO"]["must_opine"])
         self.assertEqual(payload["portfolio_facts"]["concentration_plan"]["holdings"][0]["symbol"], "005930")
+        self.one_sale_order(data, trim, payload)
         empty = {"situation": {"text": "", "refs": []}, "direction": {"text": "", "refs": []},
                  "portfolio": {"text": "", "refs": [], "principles": []}, "order": [], "proposal_notes": [],
                  "holdings": [], "insights": [], "watch": []}
@@ -281,11 +304,124 @@ class CalculatorTests(Upgrade):
         narrative.attach(data, {"output": empty, "dropped": dropped, "memos": {}, "cost_usd": "0"}, None, {"outcome": "success"})
         opinion = data["narrative"]["holdings"]["005930"]
         self.assertEqual((opinion["stance"], opinion["by_code"]), ("trim", True))
-        self.assertIn("1,188만 원", opinion["reason"])
+        # The same sale, schedule and destination as the trim card.
+        self.assertIn("한도에 맞추려면 약 6,333만 원을 정리해야 합니다.", opinion["reason"])
+        self.assertIn("이 가운데 2,744만 원은 이번 달 비상금으로 먼저 정리하고, 남는 약 3,589만 원을 4분기에 걸쳐 분기마다 약 897만 원씩 "
+                      "정리하는 것이 Smith의 기준입니다.", opinion["reason"])
+        self.assertIn("정리한 돈은 주택 이전 자금을 두는 예금·단기채 같은 안전 자산으로 옮기고", opinion["alternative"])
         page = render(data)[1]
         self.assertIn("집중도 기준에 따라 계산으로 작성", page)
         self.assertIn("이중 집중", page)
         self.assertEqual(page.count("의견 없음"), 2)                                 # VOO and SMR, which need none.
+
+    def one_sale_order(self, data, trim, payload):
+        """The money of one sale has one destination in every card and in the model's input (letter review 2026-11-22,
+        finding 2: the trim sent the excess to an index fund, the glide counted every stock for the move, and the
+        reserve was filled "over two quarters" in one place and "this month" in another)."""
+        order, gap = data["advice"]["sale_order"], data["advice"]["reserve_swap"]["gap"]
+        glide_plan = data["advice"]["glide"]
+        # The reserve's stocks are sold once: the glide counts what is left, so the two cards sell no more than is held.
+        self.assertEqual((glide_plan["earmarked"], glide_plan["free"]), (Decimal(170_000_000) - gap, Decimal(0)))
+        # Every stock left is counted for the move, so all the trimmed money leaves the stocks and their total shrinks
+        # with it: the sale that reaches the limit is larger than today's excess of 47.5M.
+        part = order["positions"]["005930"]
+        sale, left = part["sale"], part["left"]
+        out = gap + order["to_goal"]
+        self.assertEqual(round(sale), 63_333_333)                           # 47.5M + 25% x (27.44M + 35.89M).
+        self.assertEqual(round((Decimal(90_000_000) - sale) / (Decimal(170_000_000) - out), 6), Decimal("0.25"))
+        self.assertEqual((order["reserve"], part["reserve"], order["to_core"], part["to_core"], order["goal"]),
+                         (gap, gap, Decimal(0), Decimal(0), "주택 이전"))
+        self.assertEqual((left, part["to_goal"]), (sale - gap, sale - gap))
+        self.assertIn("한도에 맞추려면 약 6,333만 원을 정리해야 합니다. 판 돈이 주식 밖으로 나가 주식 전체도 함께 줄기 때문에, 지금 기준 "
+                      f"초과분 4,750만 원보다 많습니다. 이 가운데 {short_won(gap)}은 이번 달 비상금으로 먼저 정리하고, 남는 약 "
+                      f"{short_won(left)}을 4분기에 걸쳐 분기마다 약 {short_won(left / 4)}씩 정리해 주택 이전 자금을 두는 예금·단기채 "
+                      "같은 안전 자산으로 옮기시길 권합니다.", trim.title)
+        self.assertNotIn("지수펀드(코어)", trim.title)
+        self.assertIn("가장 먼저 파는 주식이며 따로 더 파는 것이 아닙니다", trim.effect)
+        self.assertNotIn("받는 즉시 전부 지수펀드로 분산", trim.effect)          # Pay in the same stock follows the same order.
+        self.assertEqual(round(trim.figures["sell_per_quarter"]), round(left / 4))
+        self.assertNotIn("per_quarter", trim.figures)                          # No index fund to buy: no picks table.
+        glide = self.proposal(data, "goal-stocks-glide")
+        self.assertIn(f"이번 달 비상금으로 정리할 {short_won(gap)}은 이 금액에 들어 있지 않습니다. 그 밖의 보유 주식 전부가", glide.effect)
+        self.assertIn(f"정리분 약 {short_won(left)}부터 팝니다. 한 종목 비중 줄이기 제안과 같은 매도이며", glide.effect)
+        self.assertEqual(self.proposal(self.report("life"), "emergency-reserve").timing, "이번 달 안에 한 번")
+        plan = payload["portfolio_facts"]["concentration_plan"]
+        self.assertEqual((plan["holdings"][0]["sell_total"], plan["holdings"][0]["sell_now_for_reserve"],
+                          plan["holdings"][0]["sell_per_quarter"]), (won(sale), won(gap), won(left / 4)))
+        self.assertEqual(plan["proceeds"], {"reserve_now": won(gap), "goal_safe_assets": won(left), "goal": "주택 이전",
+                                            "broad_index_core": "0"})
+        self.assertIn("never another destination, split or timing for the same money", narrative.SYSTEM_PROMPT)
+
+    def test_the_trim_goes_to_the_index_core_when_no_dated_goal_counts_the_stocks(self):
+        with closing(ledger.connect(":memory:")) as conn:
+            doc = {"schema_version": 1, "import_id": "v1", "source": "manual", "mode": "patch", "as_of": AT.isoformat(),
+                   "owners": [{"id": "self"}, {"id": "partner"}], "records": [r for r in RECORDS if r["kind"] != "goal"]}
+            ledger.apply_import(conn, parse_import(json.dumps(doc)), recorded_at=AT)
+            data = build_report(conn, as_of=AT, known_at=AT, baseline=None, kind="markets", household=HOUSEHOLD)
+        order, trim = data["advice"]["sale_order"], self.proposal(data, "concentration-trim")
+        gap, part = data["advice"]["reserve_swap"]["gap"], order["positions"]["005930"]
+        self.assertIsNone(data["advice"]["glide"])
+        # Only the reserve's 27.44M leaves the stocks: 47.5M + 25% of it brings the share to the limit exactly.
+        self.assertEqual((part["sale"], part["reserve"], part["to_goal"], part["to_core"], order["goal"]),
+                         (Decimal(54_360_000), gap, Decimal(0), Decimal(26_920_000), None))
+        self.assertEqual((Decimal(90_000_000) - part["sale"]) / (Decimal(170_000_000) - gap), Decimal("0.25"))
+        self.assertIn("이 가운데 2,744만 원은 이번 달 비상금으로 먼저 정리하고, 남는 약 2,692만 원을 4분기에 걸쳐 분기마다 약 673만 원씩 "
+                      "정리해 넓은 지수펀드(코어)로 옮기시길 권합니다.", trim.title)
+        self.assertIn("받는 즉시 전부 지수펀드로 분산", trim.effect)
+        self.assertEqual(trim.figures["per_quarter"], Decimal(6_730_000))      # What the picks table buys each quarter.
+        self.assertIn("넓은 지수펀드(코어)로 옮기고", narrative.code_opinion(data, data["holdings"]["positions"][0])["alternative"])
+
+    def test_the_sale_order_gives_each_holding_its_own_part(self):
+        """Codex review 2026-11-22: the totals were reused as one holding's amounts, an excess wholly spent on the
+        reserve was still sent to the core, money leaving the stocks was not taken off their total, a household gap
+        larger than the reader's stocks sold more than was held, and goal money was spread past the goal's date."""
+        def order(positions, gap, free, end=date(2029, 4, 1), steps=None):
+            plan = {"positions": [{"key": k, "name": k, "excess": Decimal(e)} for k, e in positions], "quarters": 4,
+                    "excess_total": sum((Decimal(e) for _, e in positions), Decimal(0)), "limit": Decimal("0.25"),
+                    "unknown": False}
+            steps = steps or [{"label": "주택 이전", "end": end, "from_stocks": Decimal(10**12)}]
+            return proposals.sale_order({
+                "today": AT.date(), "concentration": plan,
+                "reserve_swap": {"gap": Decimal(gap), "one_step": True} if gap else None,
+                "glide": None if free is None else {"steps": steps, "free": Decimal(free)}})
+        # Two holdings above the limit (60M and 30M of 100M), 20M of stocks free of the goal, no reserve gap.
+        two = order([("A", 35_000_000), ("B", 5_000_000)], 0, 20_000_000)
+        a, b = two["positions"]["A"], two["positions"]["B"]
+        self.assertEqual((two["to_goal"], two["to_core"]), (Decimal(40_000_000), Decimal(20_000_000)))
+        self.assertEqual((a["sale"], a["to_goal"], a["to_core"]), (Decimal(45_000_000), Decimal(40_000_000), Decimal(5_000_000)))
+        self.assertEqual((b["sale"], b["to_goal"], b["to_core"]), (Decimal(15_000_000), Decimal(0), Decimal(15_000_000)))
+        self.assertEqual((Decimal(60_000_000) - a["sale"]) / (Decimal(100_000_000) - two["to_goal"]), Decimal("0.25"))
+        self.assertEqual((Decimal(30_000_000) - b["sale"]) / (Decimal(100_000_000) - two["to_goal"]), Decimal("0.25"))
+        self.assertIn("약 4,000만 원까지는 주택 이전 자금을 두는 예금·단기채 같은 안전 자산으로, 그 뒤 약 500만 원은 넓은 지수펀드(코어)로",
+                      proposals.trim_destination(a, two["goal"]))
+        self.assertEqual(proposals.trim_destination(b, two["goal"]), "넓은 지수펀드(코어)로")
+        # A household gap far above what these stocks can give (90M of 170M held, a 230M gap that the spouse's assets
+        # make a one-step swap): the trim pays what it releases when all of it leaves, never more than is held.
+        for gap in (80_000_000, 230_000_000):
+            with self.subTest(gap=gap):
+                spent = order([("A", 47_500_000)], gap, 0)
+                part = spent["positions"]["A"]
+                self.assertEqual((part["sale"], part["reserve"], part["left"], spent["to_goal"], spent["to_core"]),
+                                 (Decimal(63_333_333), Decimal(63_333_333), Decimal(0), Decimal(0), Decimal(0)))
+                self.assertLess(part["sale"], Decimal(90_000_000))
+                self.assertEqual(proposals.trim_destination(part, spent["goal"]), "")
+                self.assertIn("이 금액은 이번 달 비상금을 채우는 매도에 모두 들어가, 따로 더 정리할 금액은 없습니다.",
+                              proposals.trim_schedule(part, Decimal(47_500_000), "정리해 옮기시길 권합니다."))
+        # Nothing leaves the stocks: the sale is today's excess, in the words the card always used.
+        plain = order([("A", 47_500_000)], 0, None)["positions"]["A"]
+        self.assertEqual(proposals.trim_schedule(plain, Decimal(47_500_000), "정리해 넓은 지수펀드(코어)로 옮기시길 권합니다."),
+                         "초과분 약 4,750만 원을 4분기에 걸쳐 분기마다 약 1,188만 원씩 정리해 넓은 지수펀드(코어)로 옮기시길 권합니다.")
+        # Goal money is sold inside the goal's own window: two quarters left to it, or this quarter when it ends now.
+        soon = order([("A", 47_500_000)], 0, 0, end=date(2027, 4, 1))["positions"]["A"]     # Five months from 2026-10-17.
+        self.assertEqual((soon["quarters"], soon["per_quarter"]), (2, soon["left"] / 2))
+        now = order([("A", 47_500_000)], 0, 0, end=AT.date())["positions"]["A"]
+        self.assertEqual(now["quarters"], 1)
+        self.assertIn("이 금액을 이번 분기에 정리해", proposals.trim_schedule(now, Decimal(47_500_000), "정리해 옮기시길 권합니다."))
+        # Two dated needs: the goal's money is named for each need it reaches, nearest first.
+        needs = [{"label": "전세보증금 반환", "end": date(2028, 2, 1), "from_stocks": Decimal(20_000_000)},
+                 {"label": "주택 이전", "end": date(2029, 4, 1), "from_stocks": Decimal(100_000_000)}]
+        self.assertEqual(order([("A", 47_500_000)], 0, 0, steps=needs)["goal"], "전세보증금 반환·주택 이전")
+        self.assertEqual(order([("A", 9_000_000)], 0, 0, steps=needs)["goal"], "전세보증금 반환")    # 12M, within the first.
 
     def test_a_failed_narrative_still_gives_the_employer_stock_the_code_opinion(self):
         from smith import headless

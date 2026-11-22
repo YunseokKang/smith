@@ -171,7 +171,9 @@ def _build_report(conn: sqlite3.Connection, *, as_of: datetime, known_at: dateti
     # reviewed for the client's proposals: the spouse's letter carries none (§42).
     reviews = picks.load(conn, known_at) if audience == "self" else {}
     advice["proposals"] = picks.attach(advice["proposals"], reviews, view.rates)
-    advice["pending_products"] = picks.pending({p.key for p in advice["proposals"]}, reviews)  # Live, but no usable review yet: the card says so.
+    # Live, but no usable review yet: the card says so. A card that moves nothing into products (a trim whose money
+    # all goes to the reserve and a dated goal carries no `per_quarter`, §54) promises no table.
+    advice["pending_products"] = picks.pending({p.key for p in advice["proposals"] if "per_quarter" in p.figures}, reviews)
     # What was bought, sold or vested since last week's report on the theme (report design §32), for the reports
     # that show the holdings in full; the price moves are in `change`.
     edition = editions.of(kind)

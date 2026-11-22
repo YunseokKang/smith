@@ -884,8 +884,11 @@ def render(data: dict[str, Any]) -> tuple[str, str, str]:
         card("고칠 것", "가장 손해가 큰 것부터입니다. 고치려면 개발 세션에서 번호로 지시해 주십시오.",
              [_finding(n, f) for n, f in enumerate(reading["findings"], 1)])
     if reading and (reading["add"] or reading["drop"]):
-        card("더할 것과 뺄 것", "", [_line(f"더하기 · {a['where']}", f"{a['what']} {a['why']}") for a in reading["add"]]
-             + [_line(f"빼기 · {d['letter']}", f"“{d['quote']}”{_unfound(d)} {d['why']}") for d in reading["drop"]])
+        # Numbered like the findings, so a development session can be told "더하기 1, 빼기 2" (user session 2026-11-22).
+        card("더할 것과 뺄 것", "실행하려면 개발 세션에서 '더하기 1', '빼기 2'처럼 번호로 지시해 주십시오.",
+             [_line(f"더하기 {n} · {a['where']}", f"{a['what']} {a['why']}") for n, a in enumerate(reading["add"], 1)]
+             + [_line(f"빼기 {n} · {d['letter']}", f"“{d['quote']}”{_unfound(d)} {d['why']}")
+                for n, d in enumerate(reading["drop"], 1)])
     cards_changes = _changes(data)
     if cards_changes:
         card("제도 변화", "레터가 계산에 쓰는 공개 제도의 최근 변화입니다. 개인 정보 없이 웹에서 찾았고, 공식 페이지에서 확인하지 못한 것은 "

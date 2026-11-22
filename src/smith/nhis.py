@@ -28,8 +28,12 @@ SOURCES = {
     "limits": ("월별 건강보험료액의 상한과 하한에 관한 고시(보건복지부고시 제2025-222호)",
                "https://www.law.go.kr/행정규칙/월별건강보험료액의상한과하한에관한고시"),
     "care": ("노인장기요양보험법 시행령 제4조(장기요양보험료율)", "https://www.law.go.kr/법령/노인장기요양보험법시행령"),
+    # The rate and the point value stay as they are in 2027 (read 2026-11-22; letter review of that day).
+    "freeze": ("보건복지부 2027년 건강보험료율 동결 안내(정책브리핑 2026-09-11)",
+               "https://www.korea.kr/news/policyNewsView.do?newsId=148971715"),
 }
 RATE = Decimal("0.0719")                  # 시행령 제44조 ①, from January 2026.
+FROZEN_THROUGH = 2027                     # RATE and POINT_VALUE were kept for this year too (SOURCES["freeze"]).
 CARE_RATIO = Decimal("0.1314")            # 장기요양보험료율 0.9448% over the health rate, on the whole premium.
 PENSION_SHARE = Decimal("0.5")            # 시행규칙 제44조: pay and pensions count at half.
 # 시행규칙 제44조 ③ 단서: an income month at or under this pays MINIMUM as its income part; property comes on top.
@@ -80,6 +84,7 @@ def assumptions() -> list[str]:
     return [f"은퇴 뒤 건강보험료: {RULES_YEAR}년 기준({RULES_CHECKED} 확인). 두 분이 한 세대의 지역가입자라고 보고, 국민연금 수령액의 "
             f"{PENSION_SHARE * 100:.0f}%에 보험료율 {RATE * 100:.2f}%, 지금 보유한 주택의 재산세 과세표준에서 "
             f"{PROPERTY_DEDUCTION / 100_000_000:.0f}억 원을 뺀 금액의 재산 점수(점수당 {POINT_VALUE}원), 그 합의 "
-            f"{CARE_RATIO * 100:.2f}%인 장기요양보험료를 더함",
+            f"{CARE_RATIO * 100:.2f}%인 장기요양보험료를 더함. {FROZEN_THROUGH}년에도 보험료율과 점수당 금액은 같음(보건복지부 동결 발표), "
+            "그 뒤 해마다 다시 정해지는 요율은 반영하지 못함",
             "건강보험료에 넣지 않은 것: 연금저축·IRP 수령액(지금은 부과하지 않는 운영 방식을 유지한다고 가정), 연금 밖 자산의 "
             "이자·배당(연 1,000만 원을 넘으면 전액 부과), 전·월세 보증금, 퇴직 뒤 36개월간 직장 보험료를 유지하는 임의계속가입"]

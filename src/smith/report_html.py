@@ -118,7 +118,7 @@ def render(data: dict[str, Any]) -> tuple[str, str]:
         sections += [_policy(data, story, full), _holdings(data, story, full)]
     sections.append(_requests(data.get("requests") or [], full))
     bands.append(_band(CANVAS, "".join(sections), border=True))
-    bands.append(_band(SOFT, _footer(_system_warnings(data), corrections=_corrections_line(data))))
+    bands.append(_band(SOFT, _footer(_system_warnings(data))))
     return _subject(data, status), _page(bands)
 
 
@@ -601,7 +601,7 @@ def _render_edition(data: dict[str, Any], edition: editions.Edition) -> tuple[st
                              else _requests(data.get("requests") or [], True)),
         # The week's holding changes lead the markets day (report design §36); the holdings card then omits them.
         "week": lambda: _holdings_week(data, story),
-        "holdings": lambda: _holdings(data, story, True, quantities="week" not in edition.opening),
+        "holdings": lambda: _holdings(data, story, True, quantities="week" not in edition.opening, since_last=True),
         "policy": lambda: _policy(data, story, True),
         "macro": lambda: _macro(sectors["macro"]), "macro_brief": lambda: _macro(sectors["macro"], compact=True),
         "real_estate": lambda: _real_estate(sectors["real_estate"], data.get("figures") or {}),
@@ -621,7 +621,7 @@ def _render_edition(data: dict[str, Any], edition: editions.Edition) -> tuple[st
         # The reader's own holdings and their week (report design §42), and the two of them together. The letter's
         # own narrative call opined on the reader's own holdings (narrative.opined).
         "my_week": lambda: _holdings_week(_own(data), story),
-        "my_holdings": lambda: _holdings(_own(data), story, True, quantities=False),
+        "my_holdings": lambda: _holdings(_own(data), story, True, quantities=False, since_last=True),
         "household_holdings": lambda: _household_holdings(data),
         # The reader's own loans and the two of them together (report design §42).
         "my_debt": lambda: _my_debt(data, advice, sectors),
@@ -661,7 +661,7 @@ def _render_edition(data: dict[str, Any], edition: editions.Edition) -> tuple[st
     shown = edition.opening + edition.sections + edition.household
     notes = pension_notes(data.get("pension_stack")) if "pension_stack" in shown else []
     reader = data.get("audience", "self")
-    bands.append(_band(SOFT, _footer(_system_warnings(data), week=_week_line(data), corrections=_corrections_line(data),
+    bands.append(_band(SOFT, _footer(_system_warnings(data), week=_week_line(data),
                                      notes=notes, reader=reader, terms=glossary(bands),
                                      doubtful=_doubtful(data, story) if reader != "self" else ())))
     return _subject(data, status), _page(bands)
@@ -2188,7 +2188,9 @@ def _home_lead(home: dict[str, Any]) -> str:
     planner, other = proposals.home_words(home)
     text = (f"주택 목표는 기준 시나리오에서 <b>{escape(home['baseline_label'])}</b> 기준으로 필요액의 "
             f"<b>{_pct(home['ratio_baseline'], 0)}</b>를 준비할 수 있고, "
-            + (f"부족분은 약 <b>{_short(gap)}</b>입니다." if gap > 0 else f"필요액을 넘어 약 <b>{_short(-gap)}</b>이 남습니다.")
+            # The gap is named with what it is left after (§54): read alone, "부족분" was taken for money the homes' sale fills.
+            + (f"{escape(proposals.home_gap_counts(home))}을 모두 넣고도 약 <b>{_short(gap)}</b>이 모자랍니다." if gap > 0
+               else f"필요액을 넘어 약 <b>{_short(-gap)}</b>이 남습니다.")
             + f" 보수적으로 지금 있는 자산만 보면 {planner} 자원 {_pct(home['ratio_self'], 0)}")
     if home.get("ratio_household") is not None:
         text += f", {other} 부동산 순자산을 더해 {_pct(home['ratio_household'], 0)}"
@@ -2806,10 +2808,13 @@ def _plan_vs_card(data: dict[str, Any]) -> str:
 
 
 
-def _holdings(data: dict[str, Any], story: dict[str, Any], full: bool, *, quantities: bool = True) -> str:
+def _holdings(data: dict[str, Any], story: dict[str, Any], full: bool, *, quantities: bool = True,
+              since_last: bool = False) -> str:
     """Holdings review (report design §12.7): the figures code computed, Smith's view of the whole, a table
     with an opinion per holding, and cards for every opinion other than hold. Thursday lists only those.
-    `quantities` False leaves the quantity changes to the week's panel at the top (§36)."""
+    `quantities` False leaves the quantity changes to the week's panel at the top (§36). `since_last` (the themed
+    day) keeps that whole review for the month's first letter and gives the later ones what changed since the last
+    letter: cards for new and changed opinions, one line for an opinion that stands, the holds by name (§54)."""
     review, sec = data["holdings"], data["sectors"]["securities"]
     positions = review["positions"]
     opinions = story.get("holdings") or {}
@@ -2830,25 +2835,45 @@ def _holdings(data: dict[str, Any], story: dict[str, Any], full: bool, *, quanti
     if len(listed) > 4:
         segments.append((f"기타({len(listed) - 4}종)", sum((p["value"] for p in listed[4:]), Decimal(0)), ""))
     inner = _stacked(segments, places=1) + '<div style="height:8px"></div>'
-    inner += _holding_rows(positions, opinions)
+    # The month's later letters carry what changed since the last one (letter review 2026-11-22, finding 5, report
+    # design §54: 494 lines on a phone, the same 21-row table and nine cards every week): an opinion the last letter
+    # already gave is one line, and the whole table waits for the month's first letter.
+    # Opinions written by the model; the code's fallback opinions alone do not make the holdings "opined". The short
+    # form needs an opinion on every holding: one without would vanish with the table, where "의견 없음" is said
+    # (Codex review 2026-11-22), and a letter without the model's opinions has only the table's figures.
+    opined = any(not o.get("by_code") for o in opinions.values())
+    covered = all(_of(opinions, p).get("stance") for p in positions if not p["hermes"])
+    brief = (since_last and opined and covered and not _reference_due(data)
+             and data.get("previous_opinions") is not None)
+    standing = _standing(data, active, opinions) if brief else []
+    if not brief:
+        inner += _holding_rows(positions, opinions)
     if quantities:
         inner += _quantity_changes(data)
     # The employer's stock and any holding above the limit come first: the double concentration is the
     # first investment matter (report design §17.4).
     active.sort(key=lambda p: (not p.get("must_opine"), -(p["value"] or 0)))
+    changed = [p for p in active if p not in standing]
     # A card for what weighs on the portfolio; the small holdings share one block (letter review 2026-11-19, report
     # design §46: the smallest holding had the same card as the employer stock, a thousand times its size).
-    small = _small_holdings(active, opinions)
-    inner += "".join(_opinion_card(p, _of(opinions, p)) for p in active if p not in small)
-    inner += _small_opinions(small, opinions, asks=data.get("audience", "self") == "self")
+    small = _small_holdings(changed, opinions)
+    asks = data.get("audience", "self") == "self"
+    inner += "".join(_opinion_card(p, _of(opinions, p)) for p in changed if p not in small)
+    inner += _small_opinions(small, opinions, asks=asks)
+    inner += _standing_opinions(standing, opinions, asks=asks)
     held = [p for p in positions if _of(opinions, p).get("stance") == "hold"]
-    if held:
+    if held and brief:
+        # Named, not argued again: a hold the reader already has needs no sentence every week.
+        names = ", ".join(escape(str(p["name"])) for p in held)
+        inner += (f'<div style="font-size:13px;line-height:1.6;color:{BODY};margin-top:16px"><b style="font-weight:600;'
+                  f'color:{MUTED}">유지 의견 {len(held)}개</b> · {names}</div>'
+                  f'<div style="font-size:13px;line-height:1.6;color:{MUTED};margin-top:10px">종목별 표와 유지 의견의 근거는 매달 첫 '
+                  "투자·시장 레터에 싣습니다." + (" 그 전에 필요하시면 답장으로 물어 주십시오." if asks else "") + "</div>")
+    elif held:
         rows = "".join(f'<div style="font-size:13px;line-height:1.6;color:{BODY};margin:3px 0">· <b style="font-weight:600;'
                        f'color:{INK}">{escape(p["name"])}</b> — {escape(_first_sentence(_of(opinions, p)["reason"]))}</div>'
                        for p in held)
         inner += f'<div style="font-size:12px;font-weight:600;color:{MUTED};margin:16px 0 4px">유지 의견</div>{rows}'
-    # Opinions written by the model; the code's fallback opinions alone do not make the holdings "opined".
-    opined = any(not o.get("by_code") for o in opinions.values())
     counts = {}
     for p in positions:
         stance = _of(opinions, p).get("stance")
@@ -2890,6 +2915,36 @@ def _small_holdings(active: list[dict[str, Any]], opinions: dict[str, Any]) -> l
     small = [p for p in active if not p.get("must_opine") and p["share"] is not None and p["share"] < SMALL_SHARE
              and not _of(opinions, p).get("condition")]
     return small if len(small) >= 2 else []
+
+
+def _standing(data: dict[str, Any], active: list[dict[str, Any]], opinions: dict[str, Any]) -> list[dict[str, Any]]:
+    """The holdings whose opinion other than hold the theme's last letter already gave (`previous_opinions`: opinion key
+    -> stance, set by the narrative from that letter): the same stance again, so one line instead of a card. Never an
+    opinion with a precondition (one line would drop it, report design §12.6) nor one code wrote in place of the
+    model's (the last letter's opinion was the model's). Empty when the last letter's opinions are unknown."""
+    previous = data.get("previous_opinions")
+    if previous is None:
+        return []
+    return [p for p in active if previous.get(p["key"]) == _of(opinions, p).get("stance")
+            and not _of(opinions, p).get("condition") and not _of(opinions, p).get("by_code")]
+
+
+def _standing_opinions(standing: list[dict[str, Any]], opinions: dict[str, Any], *, asks: bool) -> str:
+    """The opinions that stand since the last letter in one block: the opinion, the value and return, and the first
+    sentence of this week's reason. The whole opinion stays in the report's data for the e-mail answers."""
+    if not standing:
+        return ""
+    rows = "".join(
+        f'<div style="font-size:14px;line-height:1.6;color:{BODY};padding:8px 0;border-top:1px solid {STRONG}">'
+        f'<b style="font-weight:600;color:{INK}">{escape(str(p["name"]))}</b> {_stance(_of(opinions, p)["stance"])} '
+        f'<span style="font-family:{MONO};font-size:12px;color:{MUTED}">{escape(_short(p["value"]))} · '
+        f'{escape(_return(p["return_on_cost"]))}</span><br>{escape(_first_sentence(_of(opinions, p)["reason"]))}</div>'
+        for p in standing)
+    more = " 대안과 다시 판단할 조건은 답장으로 물어 주시면 드립니다." if asks else ""
+    return (f'<div style="border:1px solid {HAIRLINE};border-radius:24px;padding:18px 20px;margin-top:12px">'
+            f'<div style="font-size:16px;font-weight:600;color:{INK}">지난 레터와 같은 의견 {len(standing)}개</div>'
+            f'<div style="font-size:13px;line-height:1.6;color:{MUTED};margin:4px 0 8px">의견이 바뀌지 않은 종목은 의견과 이번 주 '
+            f'핵심 이유만 적습니다.{more}</div>{rows}</div>')
 
 
 def _small_opinions(small: list[dict[str, Any]], opinions: dict[str, Any], *, asks: bool) -> str:
@@ -3201,10 +3256,12 @@ def _policy(data: dict[str, Any], story: dict[str, Any], full: bool) -> str:
         view = (f'<div style="background:{SOFT};border-radius:24px;padding:18px 20px;margin-top:14px">'
                 f'<div style="font-size:12px;font-weight:600;color:{MUTED};margin-bottom:6px">Smith의 투자 전략 · 주식 전체</div>'
                 f'<div style="font-size:15px;line-height:1.65;color:{INK}">{escape(story["portfolio"])}</div>'
-                f'{_principle_chips(story.get("portfolio_principles") or [])}'
                 f'{_sources(story.get("portfolio_links") or [])}</div>')
     # The principles' quotations and sources no longer print in the mail (report design §18.1): they stay in
-    # the report's data for the e-mail answers ("왜 이렇게 판단했어?"), and the opinion cards keep short links.
+    # the report's data for the e-mail answers ("왜 이렇게 판단했어?"). Their short links print once here, for the
+    # strategy and every opinion together: the markets letter of 2026-11-17 named the same investors on nine opinion
+    # cards (letter review 2026-11-22).
+    view += _principle_chips(_applied_principles(story))
     lead = ("경험 많은 투자자들이 공개한 투자 원칙을 우리 집 기준으로 옮겼습니다. 법이 아니라 출처가 있는 관점이자 판단의 출발점이며, "
             "기준의 숫자는 Smith의 가정이라 고객님 사정에 맞게 조정할 수 있습니다. 조정 권장 항목부터 보시는 것이 순서입니다.")
     off = sum(1 for c in checks if c.status in ("breach", "plan", "watch"))
@@ -3217,12 +3274,26 @@ def _check_status(status: str) -> str:
     return _pill(CHECK_STATUS[status][1], CHECK_PILL[status])
 
 
+def _applied_principles(story: dict[str, Any]) -> list[Any]:
+    """The principles the letter's strategy and its opinions other than hold apply, each once, in citation order."""
+    cited = list(story.get("portfolio_principles") or [])
+    for opinion in (story.get("holdings") or {}).values():
+        if opinion.get("stance") not in (None, "hold"):
+            cited += opinion.get("principles") or []
+    return list({p.id: p for p in cited}.values())
+
+
 def _principle_chips(cited: list[Any]) -> str:
-    """The principles an opinion applies, linked to their sources."""
+    """The principles the letter applies, linked to their sources: one investor's name before all of their titles."""
     if not cited:
         return ""
-    items = " · ".join(_cell((f"{p.investor} · {p.title}", p.url)) for p in cited)
-    return f'<div style="font-size:13px;color:{MUTED};margin-top:6px">근거 원칙: {items}</div>'
+    by_investor: dict[str, list[Any]] = {}
+    for p in cited:
+        by_investor.setdefault(p.investor, []).append(p)
+    items = " · ".join(f"{escape(investor)}({', '.join(_cell((p.title, p.url)) for p in found)})"
+                       for investor, found in by_investor.items())
+    return (f'<div style="font-size:13px;line-height:1.7;color:{MUTED};margin-top:10px">이 레터의 의견이 기댄 원칙: '
+            f'{items}</div>')
 
 
 def _return(ratio: Decimal | None) -> str:
@@ -3251,8 +3322,7 @@ def _opinion_card(position: dict[str, Any], opinion: dict[str, Any]) -> str:
     if opinion["condition"]:
         rows.append(("전제 조건", escape(opinion["condition"])))
     rows.append(("다시 판단할 조건", escape(opinion["reconsider"])))
-    if opinion.get("principles"):
-        rows.append(("근거 원칙", " · ".join(_cell((f"{p.investor} · {p.title}", p.url)) for p in opinion["principles"])))
+    # The principles behind an opinion are listed once for the letter (`_applied_principles`), not on every card.
     detail = "".join(f'<tr><td style="width:92px;vertical-align:top;font-size:12px;font-weight:600;color:{MUTED};'
                      f'padding:6px 8px 6px 0">{escape(k)}</td><td style="font-size:14px;line-height:1.6;color:{BODY};'
                      f'padding:6px 0">{v}</td></tr>' for k, v in rows)
@@ -3521,6 +3591,10 @@ def _move_targets(data: dict[str, Any]) -> str:
     trend = (f'<div style="font-size:13px;font-weight:600;color:{INK};margin:14px 0 6px">필요 추가 자금 추이(세전, 6개월 전 → 지금)'
              f'</div>{trend}{withheld}' if trend else withheld)
     note = "" if nearest is None else f"최소 추가 자금 {_short(nearest['spread'])}"
+    # The net proceeds rest on today's capital-gains rules; a sale planned for the year the proposed rule starts, or
+    # later, says so (letter review 2026-11-22).
+    if pr["tax_known"] and plan["horizon"].year >= tax.GAINS_PENDING_FROM:
+        table += f'<div style="font-size:13px;line-height:1.6;color:{MUTED};margin-top:10px">{escape(tax.GAINS_PENDING)}</div>'
     return _section("목표 단지 vs 보유 주택 2채 시세 스프레드", lead, _bars(bars) + trend + table + _move_holding(plan, data),
                     note=_stale_note(escape(note), data["sectors"]["real_estate"]))
 
@@ -4070,13 +4144,14 @@ def glossary(bands: list[str]) -> list[tuple[str, str]]:
     return [(term, meaning) for _, term, meaning in found[:GLOSSARY_LINES]]
 
 
-def _footer(warnings: list[str] | tuple[str, ...] = (), week: str = "", corrections: str = "",
+def _footer(warnings: list[str] | tuple[str, ...] = (), week: str = "",
             notes: list[str] | tuple[str, ...] = (), law: bool = True, shared: bool = False, reader: str = "self",
             doubtful: list[str] | tuple[str, ...] = (), terms: list[tuple[str, str]] | tuple[()] = ()) -> str:
     """One line (report design §18.1): what Smith never does, and that the reasons are a reply away. A problem
     with the report itself (stale data, no narrative) adds one warning line above it; a daily edition adds the
-    week's plan (`week`, HTML) so a reader of one day knows where the other areas are (§27); `corrections` is the
-    Korean check's one line, printed so it can be read against the report itself (§34, user request 2026-10-27);
+    week's plan (`week`, HTML) so a reader of one day knows where the other areas are (§27). The Korean check's
+    counts are no longer printed (user decision 2026-11-22: Smith's own bookkeeping, all zero for 23 reports; they
+    stay in the system notes and `smith report korean`);
     `notes` are the day's calculation notes moved out of its cards (user review 2026-11-07); `law` false leaves the tax
     caveat out of a mail that computes no tax (a filing note without a dividend); `shared` says the mail also went to
     the configured family address and that only the client's own replies are answered (FR-51); `doubtful` names the
@@ -4099,19 +4174,13 @@ def _footer(warnings: list[str] | tuple[str, ...] = (), week: str = "", correcti
                  + "".join(f'<div style="margin:0 0 4px">· <b style="font-weight:600;color:{INK}">{escape(term)}</b>: '
                            f'{escape(meaning)}</div>' for term, meaning in terms) + "</div>") + basis
     guide = "" if not week else f'<div style="{small};margin-bottom:6px">{week}</div>'
-    checked = "" if not corrections else f'<div style="{small};margin-bottom:6px">{escape(corrections)}</div>'
     caveat = f"세금·법령은 {tax.RULES_YEAR}년 기준으로 계산했으니 실행 전 현행 법령을 확인하십시오. " if law else ""
     family = " 이 메일은 가족 주소로도 함께 보냅니다(답장 질문은 고객님 메일에서 보내신 것에만 답합니다)." if shared else ""
     # The spouse's own letter (§42.11): questions sent by reply are answered, but what they state reaches no later letter.
     ask = ("판단 근거는 답장으로 물어 주십시오. 답장에 적어 주신 사실은 다음 레터에 반영되지 않습니다." if reader != "self"
            else "판단 근거는 답장으로 물어 주십시오.")
-    return (f'<tr><td>{warn}{basis}{guide}{checked}<div style="{small}">Smith는 조회 전용 자문입니다(매매·이체·대출 '
+    return (f'<tr><td>{warn}{basis}{guide}<div style="{small}">Smith는 조회 전용 자문입니다(매매·이체·대출 '
             f'실행 없음). {caveat}{ask}{family}</div></td></tr>')  # The one law caveat (user decision 2026-11-02).
-
-
-def _corrections_line(data: dict[str, Any]) -> str:
-    """The Korean check's summary for the footer, "" when the report went out without a narrative."""
-    return korean.summary(((data.get("narrative") or {}).get("status") or {}).get("korean")) or ""
 
 
 def _week_line(data: dict[str, Any]) -> str:

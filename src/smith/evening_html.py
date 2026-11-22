@@ -9,7 +9,7 @@ from html import escape
 from pathlib import Path
 from typing import Any
 
-from smith import daily_art, daily_html, dining_view, korean, netflix_picks, outing, talk, weather
+from smith import daily_art, daily_html, dining_view, netflix_picks, outing, talk, weather
 from smith.daily_html import ACCENT, BODY, INK, LIGHTS, MUTED, _card, _page, _pill
 from smith.report_html import _plain
 
@@ -38,8 +38,6 @@ def render(data: dict[str, Any], *, partner: str = "아내", inline: bool = Fals
     footer_lines = [FOOTER]
     if data["failures"]:
         footer_lines.append("받지 못한 자료: " + ", ".join(f"{k}({v})" for k, v in sorted(data["failures"].items())))
-    if prose.get("korean_fixes"):
-        footer_lines.append(korean.summary({"tidied": prose["korean_fixes"]}))
     footer = ('<tr><td style="padding:4px 6px 12px">'
               + "".join(f'<div style="font-size:12px;line-height:1.6;color:{MUTED};margin-bottom:6px">{escape(line)}</div>'
                         for line in footer_lines) + "</td></tr>")

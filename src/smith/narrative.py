@@ -47,7 +47,7 @@ from smith import (adviser, editions, fundamentals, future_income, headless, hol
                    pension, people, perspective, principles, reader, research, stress, tax)
 from smith.fmt import short_won
 from smith.payload import PayloadRejected, build_context, check_outbound, won
-from smith.proposals import Proposal
+from smith.proposals import Proposal, home_gap_counts, trim_destination, trim_schedule
 
 logger = logging.getLogger(__name__)
 
@@ -66,7 +66,7 @@ logger = logging.getLogger(__name__)
 # v32: no per-sentence law caveat; the footer says it once (user decision 2026-11-02); the check no longer asks for it.
 # v33: holdings[].week_change and index_moves; a holding that moved 10% or more opens its reason with why (2026-11-03).
 # v34: tax.realized_this_year, this year's sales with their estimated gains and the deduction left (2026-11-03).
-PROMPT_VERSION = "narrative-v47"   # v47: one split of the month's surplus and no restating of an unchanged reference group (§51); v46: the reader's pension tax by age, the private-pension limit, the target net of the health-insurance premium (§50); v45: a single annuity is "보유 연금보험", not "연금보험 1" (§48); v44: the week's net-worth change only on the overview, whose holdings a share is of (§47); v43: relationships and close_people on the tax day (§43); v42: replies_recorded (the spouse's replies are answered, their facts not kept); v41: the money needed outside the pensions in the client's wording; v40: the overview per person, whose pay; v39: property and life days per person (§42).
+PROMPT_VERSION = "narrative-v48"   # v48: the home gap is what is left after the homes' sale, one order for the money of a stock sale, a rule change with its scope and date (§54); v47: one split of the month's surplus and no restating of an unchanged reference group (§51); v46: the reader's pension tax by age, the private-pension limit, the target net of the health-insurance premium (§50); v45: a single annuity is "보유 연금보험", not "연금보험 1" (§48); v44: the week's net-worth change only on the overview, whose holdings a share is of (§47); v43: relationships and close_people on the tax day (§43); v42: replies_recorded (the spouse's replies are answered, their facts not kept); v41: the money needed outside the pensions in the client's wording; v40: the overview per person, whose pay; v39: property and life days per person (§42).
 MODEL = headless.MODEL
 # A runaway guard, not a cost limit (flat-rate subscription): the markets day cost 4.39 USD on 2026-10-27 and, with a
 # payload a fifth larger, ran past 5.00 on 2026-11-03 (error_max_budget_usd), so that report went out without opinions.
@@ -275,8 +275,8 @@ Input JSON:
   surplus left after the reserve and the contractual payments; of it transfer_first goes to a standing transfer
   (toward transfer_toward when named) and left_to_spend is the reader's to spend; null when unknown. Say this one
   split and nothing else about that money: never the same surplus as free to spend, to be tied up and all needed
-  for a goal at once, and never a monthly shortfall against the pace a dated goal would need (a home move is paid
-  from sales and pay, not from the month). Spending left_to_spend is not a failure: money is meant to become life
+  for a goal at once, and never a monthly shortfall against the pace a dated goal would need (what a home move
+  still lacks is met by a mortgage or a change of price or date, not from the month). Spending left_to_spend is not a failure: money is meant to become life
   in time. sector_metrics.reference_changes: what moved since the last letter of this theme in the cards printed
   only in the month's first letter (the reserve, the month's surplus, the goals, the long-range tracks, the
   requests), as "name before → after"; an empty list means nothing moved, and then their figures are not restated
@@ -296,6 +296,11 @@ Input JSON:
   debt-service cap allows, an assumption, never an approval) and the stress need (the gap after the price
   fall). sector_metrics.home_plan: the home goal on the household baseline (client, partner's property
   equity, confirmed and expected pay) with the conservative tiers and the partner's home-sale tax variants.
+  gap_baseline is what is still missing after everything gap_left_after names is spent on the move (the homes'
+  net equity, liquid assets, saving at today's pace, the pay): never write that selling a home, selling stocks or
+  the pay fills it, they are already in the baseline (the letter of 2026-11-21 had "두 채 매도 대금" fill it). What
+  can fill it is a mortgage on the new home, saving more than today, or a lower price or a later date; say which of
+  these the household has to decide, without a new figure.
   sector_metrics.pension_insurance.insurance_review: premiums against income, the savings-type premiums
   and whether their tax-free maturity falls after the home move (a duration mismatch).
   sector_metrics.pension_insurance.pension_stack: every retirement pipeline (national pension, insurer's
@@ -403,7 +408,19 @@ Input JSON:
   one-sided and large next to the company, say what it can and cannot mean, never base an opinion on it alone.
   portfolio_facts: top-1 and top-5 shares, overseas share, the goal-money glide plan (stocks
   counted for a dated goal within three years), add_condition, and concentration_plan: for each holding
-  above the limit, the excess and the quarterly trim schedule into the broad-index core computed by code.
+  above the limit, the excess, the whole sale that brings it back to the limit (sell_total: more than the excess
+  when the money leaves the stocks, because their total shrinks with it), the part of it sold this month for the
+  reserve (sell_now_for_reserve) and the trim of the rest (sell_per_quarter over `quarters`; fewer quarters when
+  the dated goal's own window is shorter), computed by code, with
+  `proceeds`: where that money goes, decided
+  once by code in this order: reserve_now (one sale this month), then goal_safe_assets (deposits or short-term
+  bonds for the dated goal in `goal`, whose plan counts those stocks; these are the first stocks the glide sells,
+  not a second sale), then broad_index_core (only what no dated goal rests on). Every sentence on where the money
+  of a stock sale goes and when (portfolio, a holding's reason or alternative, a proposal note) follows this order
+  and these amounts: never another destination, split or timing for the same money (the letter of 2026-11-17 had
+  the reserve filled "over two quarters" and goal money moved into an index fund). When glide.free_of_goals is 0,
+  every stock the reader holds is counted for a dated goal: the money of any trim or exit then goes to the reserve
+  and to safe assets for that goal, never into another stock or an index fund.
 - holding_quantity_changes (when present): the holdings whose share count changed since `from` (the
   comparison report), by symbol: quantity_before, quantity_after, change (new, closed, more, less)
   and value_change (the changed quantity at today's price and rate, won; a holding sold out at its price at
@@ -474,6 +491,12 @@ Write:
   never name, suggest or compare any other product.
 - insights: up to 2 outside changes that matter for this household: what happened (body), what it means
   for this household (implication), refs. Label forecasts as forecasts.
+- A change of law, tax or lending rule, wherever you write it (situation, insights, watch, a note): give it with the
+  scope its source states (whom and which case it covers: the region, the kind of home, the household's make-up) and
+  its effective date, and apply it to this household only as far as the input shows the scope fits. When the input
+  does not show whether it applies, say what would make it apply instead of stating it as the household's rule (the
+  letter of 2026-11-20 wrote a disposal deadline "cut to two years" without its source's condition that both homes
+  are in a regulated area).
 - watch: up to 2 things to watch before the next report and why, with refs.
 - experiences: only when edition_focus asks for the experience dividend: one or two things to see, read or
   do this week or month (an exhibition, a book, a place, a table, a court), chosen from the brief's findings
@@ -511,7 +534,7 @@ Write:
   single-company limit, and do not justify an opinion by a price forecast alone (BUF-NO-MACRO,
   BUF-MR-MARKET). A holding with must_opine true (above the limit, or the employer's stock) must get an
   opinion, written first and in the most depth: the double concentration, the trim schedule from
-  concentration_plan, where the proceeds go (the broad-index core), and the rule for pay that arrives in
+  concentration_plan, where the proceeds go (concentration_plan.proceeds), and the rule for pay that arrives in
   the same stock (diversify on receipt). Depth goes there and to trim or exit opinions; a hold on a small
   holding is one or two sentences, so the whole report is written within its time.
 - In prose, name a principle in words (for example "버핏의 능력 범위 원칙"); ids go only in principles arrays.
@@ -980,6 +1003,8 @@ def _home_metrics(view: Any, home: dict[str, Any] | None) -> dict[str, Any] | No
             "target_date": home["target_date"].isoformat(), "required_with_costs": won(home["required"]),
             "baseline": won(home["baseline"]), "baseline_counts": home["baseline_label"],
             "ratio_baseline": ratio(home["ratio_baseline"]), "gap_baseline": won(home["gap_baseline"]),
+            # What the gap is missing after (§54): the same words the report prints beside it.
+            "gap_left_after": home_gap_counts(home),
             "available_self": won(home["available_self"]), "ratio_self": ratio(home["ratio_self"]),
             "partner_property_equity": won(home.get("partner_equity")),
             "available_household": won(home.get("available_household")), "ratio_household": ratio(home.get("ratio_household")),
@@ -1119,7 +1144,7 @@ def holdings_payload(view: Any, data: dict[str, Any]) -> dict[str, Any]:
                   # The week's price-and-FX change on the shares held (report design §39), markets day only.
                   "week_change": ratio(week.get((p["market"], p["symbol"])))}
                  for p in listed if not p["hermes"] and topic(p) is not None]
-    plan = data["advice"].get("concentration")
+    plan, order = data["advice"].get("concentration"), data["advice"].get("sale_order")
     found, baseline = data.get("own_holding_quantity_changes" if personal else "holding_quantity_changes"), data.get("baseline")
     # By ticker and market, like the research queries: a manual name is free text and stays local.
     quantity_changes = None if found is None or baseline is None else {
@@ -1142,17 +1167,33 @@ def holdings_payload(view: Any, data: dict[str, Any]) -> dict[str, Any]:
         "top5_share": ratio(review["top5_share"]), "overseas_share": ratio(review["overseas_share"]),
         "concentration_limit": ratio(review["concentration_limit"]),
         "concentration_plan": None if plan is None or plan.get("unknown") else {
-            "quarters": plan["quarters"], "excess_total": won(plan["excess_total"]),
+            "excess_total": won(plan["excess_total"]),
             "employer_double_concentration": plan["employer_double"],
             "holdings": [{"symbol": i["key"], "share": ratio(i["share"]), "excess_over_limit": won(i["excess"]),
-                          "sell_per_quarter": won(i["per_quarter"]), "employer_stock": i["employer"],
-                          "proceeds_to": "broad_index_core"} for i in plan["positions"]]},
+                          "sell_total": won(_trim_part(order, i)["sale"]),
+                          "sell_now_for_reserve": won(_trim_part(order, i)["reserve"]),
+                          "quarters": _trim_part(order, i)["quarters"],
+                          "sell_per_quarter": won(_trim_part(order, i)["per_quarter"]), "employer_stock": i["employer"]}
+                         for i in plan["positions"]],
+            # Where the trimmed money goes, in order (proposals.sale_order, §54); all to the core when not computed.
+            "proceeds": {"reserve_now": won(order["reserve"] if order else Decimal(0)),
+                         "goal_safe_assets": won(order["to_goal"] if order else Decimal(0)),
+                         "goal": order["goal"] if order else None,
+                         "broad_index_core": won(order["to_core"] if order else plan["excess_total"])}},
         "glide": None if glide is None else {
             "earmarked_for_goals": won(glide["earmarked"]), "loss_if_sold_after_drawdown": won(glide["stress"]),
             "drawdown": ratio(glide["drawdown"]), "free_of_goals": won(glide["free"]),
             "steps": [{"goal": s["label"], "due": s["due"].isoformat(), "from_stocks": won(s["from_stocks"]),
                        "start": s["start"].isoformat(), "end": s["end"].isoformat(),
                        "per_quarter": won(s["per_quarter"])} for s in glide["steps"]]}}}
+
+
+def _trim_part(order: dict[str, Any] | None, item: dict[str, Any]) -> dict[str, Any]:
+    """A trimmed holding's part of the one sale order (proposals.sale_order): what is sold now for the reserve and
+    the quarterly step of the rest. Without an order (advice built elsewhere) the plan's own equal steps."""
+    part = ((order or {}).get("positions") or {}).get(item["key"])
+    return part or {"sale": item["excess"], "reserve": Decimal(0), "left": item["excess"], "to_goal": Decimal(0),
+                    "to_core": item["excess"], "quarters": holdings.TRIM_QUARTERS, "per_quarter": item["per_quarter"]}
 
 
 def add_condition(data: dict[str, Any], position: dict[str, Any]) -> str:
@@ -2253,18 +2294,22 @@ def _opinions(data: dict[str, Any], items: list[dict[str, Any]], links: dict[str
 
 def code_opinion(data: dict[str, Any], position: dict[str, Any]) -> dict[str, Any]:
     """The deterministic opinion on a holding above the single-company limit or in the employer's stock,
-    from holdings.concentration_plan: trim the excess in quarterly steps into the broad-index core."""
+    from holdings.concentration_plan: trim the excess in quarterly steps, the money going where the one sale order
+    sends it (the broad-index core, or safe assets while a dated goal counts those stocks)."""
     plan = data["advice"].get("concentration") or {}
     item = next((i for i in plan.get("positions", []) if i["key"] == position["key"]), None)
     limit = holdings.CONCENTRATION_LIMIT
     employer = position.get("employer", False)
+    order = data["advice"].get("sale_order")
+    where = ""
     if item is not None:
-        excess, per_quarter, quarters = item["excess"], item["per_quarter"], plan["quarters"]
+        # The same sale, schedule and destination as the trim card (proposals.sale_order, §54).
+        part = _trim_part(order, item)
+        where = trim_destination(part, (order or {}).get("goal"))
         reason = (f"주식의 {position['share'] * 100:.0f}%를 차지해 한 종목 한도 {limit * 100:.0f}%를 넘습니다. "
                   + ("월급과 주식 보상도 같은 회사에서 나와 인적 자본과 금융 자산이 한 회사에 겹쳐 있습니다(이중 집중). "
                      if employer else "")
-                  + f"초과분 약 {short_won(excess)}을 {quarters}분기에 걸쳐 분기마다 약 {short_won(per_quarter)}씩 정리하는 것이 "
-                    "Smith의 기준입니다.")
+                  + trim_schedule(part, item["excess"], "정리하는 것이 Smith의 기준입니다."))
         stance = "trim"
     elif employer:
         reason = ("월급과 주식 보상이 나오는 회사의 주식이라 인적 자본과 금융 자산이 한 회사에 겹쳐 있습니다(이중 집중). 비중은 "
@@ -2275,7 +2320,8 @@ def code_opinion(data: dict[str, Any], position: dict[str, Any]) -> dict[str, An
         reason = f"주식의 {position['share'] * 100:.0f}%로 한 종목 한도 {limit * 100:.0f}% 안이라 유지합니다."
         stance = "hold"
     return {"stance": stance, "reason": reason,
-            "alternative": ("정리한 돈은 넓은 지수펀드(코어)로 옮기고, 세금은 종목의 시장별 규칙을 확인하십시오. "
+            "alternative": ((f"정리한 돈은 {where} 옮기고, " if where else "정리한 돈은 이번 달 비상금이 되며, ")
+                            + "세금은 종목의 시장별 규칙을 확인하십시오. "
                             "앞으로 받는 자사주 보상은 한도 안으로 내려올 때까지 받는 즉시 분산하시길 권합니다." if stance == "trim"
                             else ""),
             "reconsider": "비중이 한도 아래로 내려오거나 회사 주식 보상 계획이 바뀌면 다시 판단합니다.",
@@ -2501,6 +2547,9 @@ def narrate(db: Path, view: Any, data: dict[str, Any], *, now: datetime, secrets
         data["close_people"] = found
     previous = previous_report(db, data)
     status["last_report"] = None if previous is None else previous["date"]
+    # The stances the theme's last letter gave, by opinion key: the report prints an opinion that stands as one line
+    # (report_html._standing, report design §54). None when there is no such letter: nothing is then shortened.
+    data["previous_opinions"] = None if previous is None else {h["symbol"]: h["stance"] for h in previous["holdings"]}
     status["attempts"] = 0
     while True:
         status["attempts"] += 1

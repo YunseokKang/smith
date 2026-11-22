@@ -150,8 +150,9 @@ def build(view: LedgerView, kpis: dict[str, Any], sectors: dict[str, Any],
                               if pension_stack is None else pension_stack)
     facts["pay"] = pay or []  # Expected pay (future_income.inflows): shown beside the long-range tracks only.
     facts["dividends"] = dividends   # Each owner's yearly dividend run rate (dividends.yearly), None when not loaded.
+    facts["reserve_swap"] = reserve_swap(facts)   # Before the glide: the stocks sold for the reserve are not goal money.
     facts["glide"] = _glide(facts)
-    facts["reserve_swap"] = reserve_swap(facts)
+    facts["sale_order"] = sale_order(facts)
     facts["spending_room"] = spending_room(facts)
     # Every other member's tax facts, and the settings their pay is in: the couple's pension split reads both (§50).
     facts["tax_others"] = {owner: tax.facts(view, facts["today"], household, owner=owner)
@@ -191,7 +192,7 @@ def build(view: LedgerView, kpis: dict[str, Any], sectors: dict[str, Any],
     return {"proposals": proposals, "in_progress": in_progress, "decided": decided, "undetermined": undetermined,
             "strategy": _strategy(facts), "glide": facts["glide"], "spending_room": facts["spending_room"],
             "reserve_swap": facts["reserve_swap"], "concentration": facts["concentration"],
-            "insurance_review": insurance_review(facts), "refinance": refinance_facts(facts),
+            "sale_order": facts["sale_order"], "insurance_review": insurance_review(facts), "refinance": refinance_facts(facts),
             "assumptions": _assumptions() + tax.assumptions(),
             "tax_notes": tax.notes(facts["tax"], _income_guard(view, facts)), "tax_checklist": tax.checklist(facts["tax"])}
 
@@ -562,6 +563,74 @@ def reserve_swap(facts: dict[str, Any]) -> dict[str, Any] | None:
             "multiple": days / gap, "one_step": days >= gap * SWAP_MULTIPLE and not small_reserve_gap(facts)}
 
 
+def sale_order(facts: dict[str, Any]) -> dict[str, Any] | None:
+    """Where the money from trimming a stock above the single-company limit goes, decided once for every card and
+    for the narrative (report design §54). The letter of 2026-11-17 sent the same excess to the broad-index core
+    (the trim), to safe assets (the glide counted every stock for the move) and to the reserve "over two quarters".
+
+    The order: the reserve gap first, this month and in one sale, when the swap applies (`reserve`); then a dated
+    goal the reader's stocks are counted for (`to_goal`: safe assets, the first stocks the glide sells, never a
+    second sale); the broad-index core only with what no dated goal rests on (`to_core`: the glide's `free`, counted
+    after the reserve's sale).
+
+    Money that leaves the stocks shrinks their total too, so the share comes back to the limit only after a larger
+    sale than today's excess: with `out` leaving (the reserve's and the goal's part), each holding sells its excess
+    plus limit x out (`sale`; Codex review 2026-11-22: selling the excess alone left the fixture's stock at 29.8%).
+    The reserve gap is the household's and may be larger than these stocks can give: the trims pay it up to what
+    they release when all of it leaves (`cap`), never more than is held, and the rest of the gap comes from other
+    holdings, as the reserve card says.
+
+    `positions` gives each trimmed holding its sale and where it goes: `reserve` now, then `left` in `per_quarter`
+    steps over `quarters`, of which `to_goal` and `to_core`; the largest excess pays the reserve and the goal first.
+    A holding with money for the goal is sold within the goal's own window when that is shorter than the plan's
+    quarters. `goal` names the dated needs that money reaches, nearest first. None without a computable trim plan."""
+    plan = facts["concentration"]
+    if plan is None or plan.get("unknown"):
+        return None
+    swap, glide = facts["reserve_swap"], facts["glide"]
+    gap = swap["gap"] if swap is not None and swap["one_step"] else Decimal(0)
+    steps = [] if glide is None else glide["steps"]
+    limit, count = plan["limit"], len(plan["positions"])
+    kept = 1 - count * limit   # Above zero: no more than three holdings can each be above a quarter of the whole.
+    if kept <= 0:
+        return None
+    whole_won = Decimal(1)
+    cap = plan["excess_total"] / kept                           # Every trim together when all of it leaves the stocks.
+    reserve = min(gap, cap).quantize(whole_won)
+    rest = plan["excess_total"] + count * limit * reserve - reserve   # Left of the trims once the reserve is paid.
+    to_core = min(rest, rest if not steps else max(Decimal(0), glide["free"]))
+    # Each won for the goal leaves the stocks as well and asks for limit x itself more of every trimmed holding.
+    to_goal = ((rest - to_core) / kept).quantize(whole_won)
+    out = reserve + to_goal
+    # The dated needs the goal's money reaches, nearest first, and the quarters left to the nearest one's window.
+    reached, unpaid = [], to_goal
+    for step in steps:
+        if unpaid <= 0:
+            break
+        reached.append(step["label"])
+        unpaid -= step["from_stocks"]
+    window = plan["quarters"] if not steps else min(plan["quarters"], max(1, -(-_months_between(facts["today"], steps[0]["end"]) // 3)))
+    positions, for_reserve, for_goal = {}, reserve, to_goal
+    for p in plan["positions"]:
+        sale = (p["excess"] + limit * out).quantize(whole_won)
+        now = min(for_reserve, sale)
+        if sale - now < _DUST:      # A won or two of rounding is not a second sale.
+            now = sale
+        left = sale - now
+        goal = min(for_goal, left)
+        if to_core == 0 or left - goal < _DUST:   # Nothing, or only rounding, for the core: the rest is the goal's.
+            goal = left
+        for_reserve, for_goal = max(Decimal(0), for_reserve - now), max(Decimal(0), for_goal - goal)
+        quarters = window if goal > 0 else plan["quarters"]
+        positions[p["key"]] = {"name": p["name"], "sale": sale, "reserve": now, "left": left, "to_goal": goal,
+                               "to_core": left - goal, "quarters": quarters, "per_quarter": left / quarters}
+    return {"reserve": reserve, "left": to_goal + to_core, "to_goal": to_goal, "to_core": to_core,
+            "goal": "·".join(dict.fromkeys(reached)) or (steps[0]["label"] if steps else None), "positions": positions}
+
+
+_DUST = Decimal(1000)  # Won: below this a remainder is rounding, not money to place.
+
+
 def small_reserve_gap(facts: dict[str, Any]) -> bool:
     """What is left each month after the investing transfers closes the reserve gap within SMALL_GAP_MONTHS
     (the same money the spending room sets the gap aside from)."""
@@ -645,7 +714,7 @@ def _reserve_by_swap(facts: dict[str, Any], swap: dict[str, Any], priority: int,
     """The one-step fill: sell the excess above the single-company limit (or holdings with an exit opinion) for
     the gap, and leave the monthly surplus to its investing and spending. A total-balance-sheet view, not a
     mental-accounting one (report design §17.1)."""
-    cash, surplus = facts["sectors"]["cash"], facts["available"]
+    cash, left = facts["sectors"]["cash"], facts["unallocated"]
     gap, excess = swap["gap"], swap["concentration_excess"]
     source = (f" 한 종목 한도({percent(holdings.CONCENTRATION_LIMIT, 0)})를 넘는 금액이 {short_won(excess)}이라, 그 초과분부터 "
               "정리하면 비상금 마련과 집중 완화를 한 번에 해결합니다." if excess >= gap else
@@ -661,8 +730,10 @@ def _reserve_by_swap(facts: dict[str, Any], swap: dict[str, Any], priority: int,
              f"{short_won(gap)}이 모자랍니다. 그런데 며칠 안에 팔 수 있는 주식·펀드가 "
              f"{short_won(swap['sellable_within_days'])}으로 부족분의 {swap['multiple']:.0f}배가 넘습니다. 통장 하나만 보고 월 여유 자금을 "
              "몇 달씩 비상금에 묶는 것은 자산 전체를 보지 않는 계산입니다." + source),
-        effect=(f"비상금은 이번 달 안에 채워지고, 매월 여유 {short_won(surplus)}은 비상금에 묶이지 않은 채 정기 투자 적립과 "
-                "안심 소비 한도로 그대로 남습니다."),
+        # One monthly figure, the one the surplus cards call 남는 돈 (what is left after every standing transfer): the
+        # letter of 2026-11-21 gave 585만 here (before the investing transfers) beside 410만 everywhere else.
+        effect=("비상금은 이번 달 안에 채워지고, 정기 적립과 연금 이체는 그대로 이어집니다."
+                + (f" 그 이체 뒤에 매월 남는 {short_won(left)}도 비상금에 묶이지 않습니다." if left is not None and left > 0 else "")),
         risks=("주식을 팔 때는 시세와 세금(해외 종목은 양도세와 연 기본공제), 수수료가 따릅니다. 시세가 낮을 때 "
                "파는 것이 아깝다면 두세 번에 나눠 옮기셔도 되지만, 비상금은 수익을 내는 돈이 아니라 보험입니다. 비상금은 수시로 "
                "넣고 빼면서 이자가 붙는 계좌(CMA·파킹통장)에 두십시오." + _confirm_ask(cash)),
@@ -698,7 +769,14 @@ def _glide(facts: dict[str, Any]) -> dict[str, Any] | None:
     # The home move rests on the client's money: in the spouse's letter it is the other member's need (§42).
     if home and home.get("from_liquid") is not None and home.get("owner", "self") == "self":
         needs.append(holdings.Need("주택 이전", home["target_date"], home["from_liquid"], "self"))
-    return holdings.glide_plan(today=facts["today"], needs=needs, resources=facts["resources"])
+    # The stocks sold this month for the reserve are no longer there to pay a goal (Codex review 2026-11-22: the two
+    # cards together sold more than the reader holds). The reserve's cash is not goal money either, so only the
+    # stocks shrink.
+    resources, swap = facts["resources"], facts["reserve_swap"]
+    mine = resources.get("self") or {}
+    if swap is not None and swap["one_step"] and mine.get("stocks") is not None:
+        resources = {**resources, "self": {**mine, "stocks": max(Decimal(0), mine["stocks"] - swap["gap"])}}
+    return holdings.glide_plan(today=facts["today"], needs=needs, resources=resources)
 
 
 _GLIDE_RECONSIDER = {"전세보증금 반환": "보증금을 새 세입자 보증금이나 재계약으로 돌려드리기로 정하시면 그 부분은 빠집니다. ",
@@ -717,6 +795,17 @@ def _goal_stocks_glide(facts: dict[str, Any]) -> Proposal | Undetermined | None:
     later = "".join(f" {s['due']:%Y년 %m월} {s['label']}에도 주식 {short_won(s['from_stocks'])}이 필요하며, "
                     f"{s['start']:%Y년 %m월}부터 분기마다 약 {short_won(s['per_quarter'])}씩 옮기는 계획입니다." for s in rest)
     begin = "부터 분기마다" if first["started"] else "부터(아직 시작 전) 분기마다"
+    # Which stocks are sold first, from the one sale order (§54): the reserve's sale this month is outside this
+    # amount (the plan counts the stocks left after it), and the trim of a stock above the single-company limit is
+    # the first of these sales, not a second one.
+    order, swap = facts["sale_order"], facts["reserve_swap"]
+    swapped = swap is not None and swap["one_step"]
+    apart = f"이번 달 비상금으로 정리할 {short_won(swap['gap'])}은 이 금액에 들어 있지 않습니다. " if swapped else ""
+    sequence = ""
+    if order is not None and order["to_goal"] > 0:
+        names = "·".join(p["name"] for p in order["positions"].values() if p["to_goal"] > 0)
+        sequence = (f"옮길 주식 가운데 한 종목 한도를 넘는 {names} 정리분 약 {short_won(order['to_goal'])}부터 팝니다. "
+                    "한 종목 비중 줄이기 제안과 같은 매도이며 따로 더 파는 것이 아닙니다. ")
     return Proposal(
         key="goal-stocks-glide", priority=2 if first["started"] else 3, identity=f"goal-stocks-glide:{first['due']}",
         watch=("earmarked",), tolerance=Decimal("0.25"),
@@ -732,10 +821,11 @@ def _goal_stocks_glide(facts: dict[str, Any]) -> Proposal | Undetermined | None:
              "지금 평가액 그대로 넣어 계산합니다. 날짜가 정해진 돈은 날짜가 가까워질수록 값이 덜 흔들리는 곳에 두는 것이 원칙입니다."
              + later),
         effect=(f"목표 {holdings.GLIDE_END_MONTHS}개월 전까지 나눠 옮겨 두면, 그 사이 주가가 떨어져도 계획이 흔들리지 않습니다. "
+                + apart
                 + (f"나머지 주식 {short_won(plan['free'])}은 장기 성장 자산으로 그대로 둡니다. " if plan["free"] > 0 else
-                   "지금 보유한 주식 전부가 이 목표 자금에 해당합니다. 장기 성장 투자는 목표 이후에 쓸 돈(연금 계좌 등)에서 "
-                   "이어 가시는 것이 맞습니다. ")
-                + "한 번에 팔지 않고 나눠 옮기므로 특정 시점의 주가에 덜 좌우됩니다."),
+                   ("그 밖의 보유 주식" if swapped else "지금 보유한 주식") + " 전부가 이 목표 자금에 해당합니다. 장기 성장 투자는 "
+                   "목표 이후에 쓸 돈(연금 계좌 등)에서 이어 가시는 것이 맞습니다. ")
+                + sequence + "한 번에 팔지 않고 나눠 옮기므로 특정 시점의 주가에 덜 좌우됩니다."),
         risks=("옮긴 뒤 주가가 오르면 그만큼의 이익을 놓칩니다. 공격형 성향을 우선하신다면 옮기는 금액을 줄이는 대신, 부족할 때 쓸 "
                "다른 재원(재계약, 대출 한도)을 미리 확인해 두는 방법도 있습니다. 미국 주식은 한 해 이익이 "
                f"{short_won(tax.OVERSEAS_DEDUCTION)}을 넘으면 넘는 부분에 양도세 {percent(tax.OVERSEAS_RATE, 0)}가 붙으므로, 손실 종목이나 국내 종목부터 "
@@ -751,8 +841,9 @@ def _goal_stocks_glide(facts: dict[str, Any]) -> Proposal | Undetermined | None:
 
 
 def _concentration_trim(facts: dict[str, Any]) -> Proposal | Undetermined | None:
-    """An individual stock above the single-company limit is sold down to it in quarterly steps into the
-    broad-index core (report design §17.4). When the stock is the employer's, the client's salary and share
+    """An individual stock above the single-company limit is sold down to it in quarterly steps, into the
+    broad-index core or, while a dated goal counts those stocks, into safe assets (report design §17.4, the
+    destination from sale_order, §54). When the stock is the employer's, the client's salary and share
     grants already ride on that company: human capital and financial assets are concentrated twice, so this
     is the first investment proposal."""
     plan = facts["concentration"]
@@ -768,33 +859,88 @@ def _concentration_trim(facts: dict[str, Any]) -> Proposal | Undetermined | None
     double = ("" if not employer else
               " 월급" + ("과 예정된 주식 보상" if grants else "") + "도 같은 회사에서 나오므로, 인적 자본(앞으로 벌 소득)과 금융 자산이 "
               "한 회사에 겹쳐 있습니다(이중 집중). 회사 실적이 나빠져 성과급이 줄고 주가가 내리면 소득과 자산이 같은 때에 함께 줄어듭니다.")
-    others = "".join(f" {p['name']}도 한도를 {short_won(p['excess'])} 넘어 같은 방식으로 분기마다 약 {short_won(p['per_quarter'])}씩 "
-                     "정리합니다." for p in plan["positions"][1:])
-    grant_rule = (" 앞으로 받는 자사주 보상은 비중이 한도 안으로 내려올 때까지 받는 즉시 전부 지수펀드로 분산하는 원칙을 권합니다."
-                  if employer else "")
+    # What is sold when and where the money goes come from the one sale order (§54): the reserve's part this month,
+    # the rest in quarterly steps, to safe assets while a dated goal counts these stocks and to the core otherwise.
+    order = facts["sale_order"]
+    part, goal = order["positions"][first["key"]], order["goal"]
+    others = "".join(f" {p['name']}도 한도를 {short_won(p['excess'])} 넘어 같은 방식으로 분기마다 약 "
+                     f"{short_won(order['positions'][p['key']]['per_quarter'])}씩 정리합니다."
+                     for p in plan["positions"][1:] if order["positions"][p["key"]]["left"] > 0)
+    where = trim_destination(part, goal)
+    if part["left"] == 0:
+        after = "정리한 돈은 이번 달 비상금이 됩니다."
+    else:
+        kept = ("" if part["to_goal"] == 0 else
+                f"이 주식은 {goal}에 쓸 돈으로 계산되어 있어, 정리한 돈을 지수펀드에 넣으면 그 날짜 전에 다시 팔아야 합니다. 그래서 "
+                f"안전 자산에 둡니다. 이 정리는 {goal} 자금을 안전 자산으로 옮기는 제안에서 가장 먼저 파는 주식이며 따로 더 파는 것이 "
+                "아닙니다. ")
+        grown = ("" if part["to_core"] == 0 else
+                 ("그 뒤에 정리하는 몫은" if part["to_goal"] > 0 else "옮긴 돈은") + " 넓은 지수펀드에서 시장 전체의 성장을 따릅니다. ")
+        after = kept + grown + "실적 발표 뒤 주가가 좋은 구간에 나눠 팔면 한 시점의 주가에 덜 좌우됩니다."
+    # The base is named and the share has one decimal, as in the holdings list: the letter of 2026-11-17 gave this
+    # share as 39%, 39.5% and 40%, beside the household's 23% with no word on whose holdings each was.
+    quarters = part["quarters"]
+    title = (f"{first['name']} 비중이 고객님 명의 주식의 {percent(first['share'], 1)}로 한 종목 한도 {limit}를 넘습니다. "
+             + trim_schedule(part, first["excess"], f"정리해 {where} 옮기시길 권합니다."))
+    grant_rule = ("" if not employer else
+                  " 앞으로 받는 자사주 보상은 비중이 한도 안으로 내려올 때까지 받는 즉시 전부 지수펀드로 분산하는 원칙을 권합니다."
+                  # By whether a dated goal rests on the reader's stocks at all, not by this sale's own split: a trim
+                  # wholly spent on the reserve still leaves the goal waiting for the next shares (Codex review 2026-11-22).
+                  if not (facts["glide"] or {}).get("steps") else
+                  " 앞으로 받는 자사주 보상도 비중이 한도 안으로 내려올 때까지 받는 즉시 팔아 같은 순서(비상금, 목표 자금, 그다음 "
+                  "지수펀드)로 두시길 권합니다.")
+    # The picks table buys the broad-index core with `per_quarter` (picks.pick_table): absent when none of this
+    # holding's money goes there, so the card names no index fund for money it sends to safe assets.
+    core_step = {} if part["to_core"] == 0 else {"per_quarter": part["to_core"] / quarters}
     return Proposal(
         key="concentration-trim", priority=1 if employer else 2, identity=f"concentration-trim:{first['key']}",
         watch=("excess",), tolerance=Decimal("0.25"),
-        headline=f"{_short_name(first['name'])} 초과분 1차 리밸런싱(분기 {short_won(first['per_quarter'])})",
-        # The base is named and the share has one decimal, as in the holdings list: the letter of 2026-11-17 gave this
-        # share as 39%, 39.5% and 40%, beside the household's 23% with no word on whose holdings each was.
-        title=(f"{first['name']} 비중이 고객님 명의 주식의 {percent(first['share'], 1)}로 한 종목 한도 {limit}를 넘습니다. 초과분 약 "
-               f"{short_won(first['excess'])}을 {quarters}분기에 걸쳐 분기마다 약 {short_won(first['per_quarter'])}씩 정리해 넓은 "
-               "지수펀드(코어)로 옮기시길 권합니다."),
+        headline=(f"{_short_name(first['name'])} 초과분, 비상금 매도로 정리" if part["left"] == 0 else
+                  f"{_short_name(first['name'])} 초과분 1차 리밸런싱(분기 {short_won(part['per_quarter'])})"),
+        title=title,
         # In figures, not "자산이 흔들립니다" (user review 2026-10-18): what a fall of that stock takes off the stocks.
         why=(f"{first['name']} 주가가 {percent(drop, 0)} 빠지면 주식 자산 전체가 {percent(first['share'] * drop, 1)} 줄어듭니다. "
              f"지금 {josa(first['name'], '은는')} {short_won(first['value'])}으로 고객님 명의 주식의 {percent(first['share'], 1)}입니다." + double + others),
         effect=(f"한도 {limit} 안으로 낮추면 같은 {percent(drop, 0)} 하락에도 주식 자산이 줄어드는 폭이 {percent(plan['limit'] * drop, 1)}에 "
-                "그치고, 옮긴 돈은 넓은 지수펀드에서 시장 전체의 성장을 따릅니다. 실적 발표 뒤 주가가 좋은 구간에 나눠 팔면 한 시점의 "
-                "주가에 덜 좌우됩니다." + grant_rule),
+                "그칩니다. " + after + grant_rule),
         risks=("정리한 뒤 그 종목이 더 오르면 그만큼의 이익을 놓칩니다. 세금은 종목의 시장에 따라 다르니(국내 상장 주식은 대주주가 아니면 "
                "양도세가 없고, 해외 종목은 연 기본공제를 넘는 이익에 양도세) 팔기 전에 확인하십시오. 회사를 깊이 "
                "이해하셔서 집중을 유지하시겠다면, 그 판단의 근거를 기록해 두시길 권합니다."),
-        timing=f"{facts['today']:%Y.%m}부터 {quarters}분기, 분기마다 한 번(실적 발표 뒤)",
+        timing=("이번 달 비상금 매도와 함께" if part["left"] == 0 else f"{facts['today']:%Y.%m}, 이번 분기에 한 번" if quarters == 1
+                else f"{facts['today']:%Y.%m}부터 {quarters}분기, 분기마다 한 번(실적 발표 뒤)"),
         reconsider="비중이 한도 아래로 내려오거나, 회사 주식 보상 계획이 바뀌거나, 한 종목 한도를 바꾸기로 하시면 다시 계산합니다.",
         certainty=f"계산(현재 평가액) + 가정(한 종목 한도 {limit}, {quarters}분기 분할)",
-        figures={"excess": first["excess"], "per_quarter": first["per_quarter"], "share": first["share"],
-                 "value": first["value"]})
+        figures={"excess": first["excess"], "sale": part["sale"], "sell_per_quarter": part["per_quarter"], **core_step,
+                 "share": first["share"], "value": first["value"]})
+
+
+def trim_destination(part: dict[str, Any], goal: str | None) -> str:
+    """Where the quarterly part of a trimmed holding goes (its part of sale_order), as "…으로"; "" when its whole
+    sale fills the reserve."""
+    if part["left"] == 0:
+        return ""
+    safe = f"{goal} 자금을 두는 예금·단기채 같은 안전 자산으로"
+    if part["to_goal"] > 0 and part["to_core"] > 0:
+        return f"약 {short_won(part['to_goal'])}까지는 {safe}, 그 뒤 약 {short_won(part['to_core'])}은 넓은 지수펀드(코어)로"
+    return safe if part["to_goal"] > 0 else "넓은 지수펀드(코어)로"
+
+
+def trim_schedule(part: dict[str, Any], excess: Decimal, ending: str) -> str:
+    """A trimmed holding's sale in the reader's words, closed by `ending` (the card's recommendation or the code
+    opinion's standard): today's excess when the money stays in stocks; otherwise the larger sale that reaches the
+    limit, the reserve's part of it this month and the rest in quarterly steps."""
+    steps = (f"이번 분기에 {ending}" if part["quarters"] == 1 else
+             f"{part['quarters']}분기에 걸쳐 분기마다 약 {short_won(part['per_quarter'])}씩 {ending}")
+    if part["sale"] == excess:
+        return f"초과분 약 {short_won(excess)}을 {steps}"
+    lead = (f"한도에 맞추려면 약 {short_won(part['sale'])}을 정리해야 합니다. 판 돈이 주식 밖으로 나가 주식 전체도 함께 줄기 때문에, "
+            f"지금 기준 초과분 {short_won(excess)}보다 많습니다. ")
+    if part["left"] == 0:
+        return lead + "이 금액은 이번 달 비상금을 채우는 매도에 모두 들어가, 따로 더 정리할 금액은 없습니다."
+    if part["reserve"] > 0:
+        return (lead + f"이 가운데 {short_won(part['reserve'])}은 이번 달 비상금으로 먼저 정리하고, 남는 약 "
+                f"{short_won(part['left'])}을 {steps}")
+    return lead + f"이 금액을 {steps}"
 
 
 def insurance_review(facts: dict[str, Any]) -> dict[str, Any] | None:
@@ -886,7 +1032,9 @@ def _surplus_plan(facts: dict[str, Any]) -> Proposal | Undetermined | None:
         # (the tile), this 97만 and the spending room 9만 all as "월 여유" (user review).
         headline=(f"월 {short_won(surplus)}: 자동이체 {short_won(room['transfer'])} 먼저" if split
                   else f"쓰임새 미정 월 {short_won(surplus)} 자동이체 배정"),
-        title=(f"매월 남는 {short_won(surplus + allocated)} 가운데 쓰임새가 정해지지 않은 약 {short_won(surplus)}은 {tail}"
+        # "남는 돈" names one figure in a letter, what is left after the transfers too (letter review 2026-11-22: the
+        # larger figure was "매월 남는" here beside "남는 돈" for the smaller one everywhere else).
+        title=(f"수입에서 지출을 뺀 매월 {short_won(surplus + allocated)} 가운데 쓰임새가 정해지지 않은 약 {short_won(surplus)}은 {tail}"
                if allocated else f"매월 남는 약 {short_won(surplus)}은 {tail}"),
         why=(f"수입 {short_won(summary.monthly_inflow)}에서 생활비·대출 상환·보험료 {short_won(summary.monthly_outflow)}을 "
              f"빼면 매월 {short_won(surplus + allocated)}이 남습니다.{already} 어디로 가는지(저축·투자 이체)가 기록되어 있지 않습니다. "
@@ -1475,8 +1623,11 @@ def _strategy(facts: dict[str, Any]) -> list[Track]:
             "주택 이전", status,
             f"{home['target_date']:%Y년 %m월} 목표, 가구 통합 기준 필요액의 {percent(home['ratio_baseline'], 0)} 준비 가능",
             f"기준 시나리오(집값 연 2%·투자 수익 연 4%)에서 {home['baseline_label']} 기준입니다." + (
-                f" 부족분 {short_won(gap)}을 남은 {months}개월에 나누면 매월 약 {short_won(gap / months)}이며, 대출 한도와 "
-                "주택 매도 순서로 메우는 것이 현실적입니다." if gap > 0 and months > 0 else
+                # What the gap is left after, and so what can still fill it: the letter of 2026-11-21 had the two
+                # homes' sale fill a gap that was computed after that sale ("주택 매도 순서로 메우는" stood here).
+                f" 부족분 {short_won(gap)}은 {home_gap_counts(home)}을 모두 넣고도 모자라는 금액이라, 집이나 주식을 판 돈으로 다시 메울 "
+                "수는 없습니다. 새 집 담보대출을 쓰거나 목표 가격·시점을 조정해 메워야 하며, 저축만으로 메우려면 남은 "
+                f"{months}개월 동안 매월 약 {short_won(gap / months)}을 더 모아야 합니다." if gap > 0 and months > 0 else
                 f" 필요액을 넘어 약 {short_won(-gap)}이 남습니다." if gap < 0 else "") + _home_tiers(home) + _pay_note(home)))
     for lease in facts["leases"]:
         if lease["amount"] is None:
@@ -1601,6 +1752,17 @@ def home_words(home: dict[str, Any]) -> tuple[str, str]:
     return ("본인", "배우자") if home.get("owner", "self") == "self" else ("배우자분", "고객님")
 
 
+def home_gap_counts(home: dict[str, Any]) -> str:
+    """What the home plan's headline figure already counts, in the reader's words, so its gap reads as what is
+    missing after all of it (report design §54): the homes' net equity, liquid assets grown, saving at today's
+    pace and, on the baseline with pay, the pay due before the goal (the tiers of report_data._home_baseline)."""
+    planner, _ = home_words(home)
+    household = home.get("available_household") is not None
+    whose = "두 분이 가진 집" if household else f"{planner} 집"
+    pay = ", 예정된 성과급·주식 보상" if household and home.get("available_household_with_pay") is not None else ""
+    return f"{whose}의 순자산(시세에서 대출과 보증금을 뺀 금액)과 금융자산, 지금 속도의 저축{pay}"
+
+
 def _pay_note(home: dict[str, Any]) -> str:
     """What expected pay (confirmed and expected, after estimated tax) is in the home plan."""
     if not home.get("pay_at_target") and not home.get("pay_after_target"):
@@ -1617,6 +1779,7 @@ def _pay_note(home: dict[str, Any]) -> str:
 def _assumptions() -> list[str]:
     return [f"이자소득세 {percent(INTEREST_TAX, 1)}",
             f"비상금 부족분은 며칠 안에 팔 수 있는 자산이 부족분의 {SWAP_MULTIPLE}배 이상이면 자산 간 이동으로 한 번에 채운다고 봄",
+            "주식을 정리한 돈은 비상금 부족분, 날짜가 정해진 목표 자금(안전 자산), 넓은 지수펀드 순으로 배정한다고 봄",
             f"주택 목표 머리 숫자는 가구 통합(본인 + 배우자 부동산 순자산 + 목표일 전 확정·예상 소득의 세후 가치) 기준, 보수 기준을 병기",
             f"보험료 기준 월 소득의 {percent(INSURANCE_SHARE_LIMIT, 0)}, 월 {short_won(SAVINGS_PREMIUM_MIN)} 이상 보험료는 저축성 가능으로 보고 "
             f"비과세 만기 {SAVINGS_INSURANCE_YEARS}년과 주택 이전 시점을 비교",

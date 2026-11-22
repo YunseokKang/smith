@@ -240,7 +240,9 @@ class ReviewTests(Upgrade):
         self.assertEqual([c["symbol"] for c in result["candidates"]][:2], ["VOO", "SPY"])
 
     def test_the_review_is_stored_reused_sized_and_explained(self):
-        db = self.file_ledger()
+        # Without a dated goal the trimmed money goes to the broad-index core, which is what the table buys; with the
+        # fixture's home goal every stock is counted for the move and the card carries no table (the test below).
+        db = self.file_ledger([r for r in RECORDS if r["kind"] != "goal"])
         with closing(ledger.connect_read_only(db)) as conn:
             view = load_view(conn, as_of=AT, known_at=AT)
             self.assertEqual([s.key for s in picks.due(view, "markets", conn, AT)], ["core-etf"])
@@ -275,7 +277,7 @@ class ReviewTests(Upgrade):
         start = page.index("옮길 곳 1~2순위")
         self.assertNotIn("<th", page[start:page.index("출처:", start)])
         self.assertIn("https://issuer.example/360750", page)
-        self.assertEqual(data["advice"]["pending_products"], ["goal-stocks-glide"])   # Its own class, not reviewed yet.
+        self.assertEqual(data["advice"]["pending_products"], [])   # No dated goal here: no glide card waits for a table.
         notes = report_html.system_notes(data)
         self.assertTrue(any(n.startswith("상품 검토 · 코어 지수 ETF") for n in notes))
         self.assertTrue(any("SPY" in n and "mismatch" in n for n in notes))
@@ -323,16 +325,20 @@ class ReviewTests(Upgrade):
             self.assertEqual(picks.due(self.view(), "markets", conn, AT + timedelta(hours=1)), [])
             self.assertEqual([s.key for s in picks.due(self.view(), "markets", conn, AT + timedelta(hours=7))], ["core-etf"])
             data = build_report(conn, as_of=AT, known_at=AT, baseline=None, kind="markets", household=HOUSEHOLD)
-        self.assertEqual(next(p for p in data["advice"]["proposals"] if p.key == "concentration-trim").table, ())
-        self.assertEqual(data["advice"]["pending_products"], ["concentration-trim", "goal-stocks-glide"])  # Tables follow.
+        trim = next(p for p in data["advice"]["proposals"] if p.key == "concentration-trim")
+        self.assertEqual(trim.table, ())
+        # Every stock is counted for the home move, so the trimmed money goes to the reserve and to safe assets: the
+        # trim card buys no index fund and promises no table (report design §54); the glide's table follows.
+        self.assertNotIn("per_quarter", trim.figures)
+        self.assertEqual(data["advice"]["pending_products"], ["goal-stocks-glide"])
         self.assertIn("검토 팀의 확인이 끝나는 대로", render(data)[1])
 
-    def file_ledger(self) -> Path:
+    def file_ledger(self, records: list[dict] = RECORDS) -> Path:
         """The fixture household in a file ledger (reviews are stored by path), closed before the directory goes."""
         db = Path(self.enterContext(tempfile.TemporaryDirectory())) / "smith.db"
         with closing(ledger.connect(db)) as conn:
             doc = {"schema_version": 1, "import_id": "v1", "source": "manual", "mode": "patch", "as_of": AT.isoformat(),
-                   "owners": [{"id": "self"}, {"id": "partner"}], "records": RECORDS}
+                   "owners": [{"id": "self"}, {"id": "partner"}], "records": records}
             ledger.apply_import(conn, parse_import(json.dumps(doc)), recorded_at=AT)
             months = {(d["property_ref"], d["kind"], d["deal_date"][:7].replace("-", "")) for d in DEALS}
             ledger.replace_deals(conn, DEALS, months=months, properties={"home", "rental", "target:beta", "target:alpha"},
