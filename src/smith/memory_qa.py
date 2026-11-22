@@ -3,12 +3,20 @@ are wrong, out of date or missing ("3번 지워 줘", "5번은 이제 전세로 
 tools turns it into edits against the numbered snapshot; code checks and applies them and writes the answer.
 
 - The model sees the month's numbered facts (shown and not shown, never the counsel topic), the reply and the thread's
-  earlier turns: the same memory a finance answer already receives, and nothing else of the household.
+  earlier turns: the same memory a finance answer already receives, and nothing else of the household. Of a taste line
+  the mail showed (the client's own sentence about a place or an outing, `memory_review.SHOWN_PRIVATE`) it sees the
+  number and never the text, here or in Smith's earlier answers of the thread: a model that read one could write it
+  into a shared topic the finance and daily calls read (Codex review 2026-11-22).
 - Code checks every edit: the number must be in the snapshot, a replacement or an addition is cleaned like any fact
   (identifiers and building or unit numbers removed), at most MAX_EDITS edits and MAX_ADDS additions, never the counsel
   topic. A health statement never enters the shared memory (the counsel thread's rule): the client's own goes to the
   health notes as a health reply's does, another person's is not kept, and a correction that reads as one keeps the
   old line.
+- A taste line is the client's own sentence and stays one (`own_words`): for its correction, or a new saying about a
+  place or an outing (topic `taste`), the model only points at the client's words in this reply and code keeps the
+  whole sentence as written, so a rewrite that turns "별로였어" into "좋았어" cannot be stored (same review). The
+  corrected sentence must name what the old line names; one that says anything of a body is refused. Both stay in the
+  taste file, which the counsel letters and the weekend picks read and the finance, daily and health calls do not.
 - The reply is read once (Codex review 2026-11-15): the checked plan is stored before anything changes and its outcomes
   right after, so a retry after a send failure answers from them and never asks the model a second time.
 - The answer is code's own sentences from the outcomes; the model writes only a short question back when part of the
@@ -33,11 +41,18 @@ from smith.payload import check_outbound, mask_identifiers
 MODEL = headless.MODEL
 BUDGET_USD = "0.50"
 TIMEOUT_SECONDS = 240
-PROMPT_VERSION = "memory-answer-v1"
+PROMPT_VERSION = "memory-answer-v2"   # v2 (2026-11-22): the taste lines can be corrected and added.
 MAX_EDITS = 20
 MAX_ADDS = 5
 SOURCE = "기억 점검"
-TOPICS_ALLOWED = [t for t in memory.TOPICS if t not in memory.PRIVATE]
+# The taste lines this mail shows: the model gets their numbers without their text and only points at the client's
+# words for them.
+OWN_WORDS = memory_review.SHOWN_PRIVATE
+VEILED = "(취향 줄)"
+TASTE_ASK = ("취향 줄은 고객님이 쓰신 문장 그대로 남깁니다. 고칠 내용이나 새 취향은 장소 이름을 넣은 한 문장으로 다시 적어 "
+             "주십시오.")
+# Where a reply may add a fact: the shared topics and the taste lines, never the counsel topic.
+TOPICS_ALLOWED = [t for t in memory.TOPICS if t not in memory.PRIVATE or t in OWN_WORDS]
 # A reply's checked plan and what it changed, per reply message, in the snapshot table (kept a year).
 PLAN_KEY = "memory-reply:{}"
 SCHEMA = {
@@ -66,9 +81,16 @@ remembers from the client, numbered `n`; `shown` marks the ones the mail listed)
   content, pick the one fact that matches, and when several could match do not guess: ask in `unclear`. A replacement
   is one sentence in the style of the existing facts (a plain statement such as "솔방울은 푸른마을아파트를 말한다."), the
   client's own statement only, keeping what the client did not correct.
+- A fact whose `topic` is "taste" is the client's own sentence about a place, an outing or an experience. Its `text`
+  is not given to you (null): the client names it by its number. Deleting one is an edit as above. To replace one,
+  `text` is the client's new wording copied from `client_reply` exactly as written, nothing reworded or added: code
+  keeps the client's whole sentence and none of yours. When the reply seems to name a remembered line by its content
+  and no fact you can read matches, ask for its number in `unclear`.
 - additions: what the client asks Smith to remember, or states as new, one sentence each, with the topic that fits
   (profile: household members and their basic facts; property: homes, residence and leases; plan: plans and dates;
-  preference: how they like advice, principles; family: tastes and facts of family and friends; other). Only the
+  preference: how they like advice, principles; family: tastes and facts of family and friends; taste: what the
+  client says of a place they visited, an outing, a show, a meal or an experience, and what they or their partner like
+  to do on a day out; its `fact` is the client's words copied from `client_reply` exactly as written; other). Only the
   client's statements, never your advice. `whose`: "client" when the fact is about the client themselves, "other" when
   it is about anyone else (a family member, a friend), including facts the client tells about them.
 - about_health: "yes" for anything about a body, an illness or condition (천식, 편두통, 당뇨 …), a symptom, a medicine or
@@ -161,25 +183,86 @@ def read(stored: dict[str, Any], reply: str, *, received_at: datetime, history: 
          secrets: list[str], tz: str, caller: ModelCall) -> dict[str, Any]:
     """One model call reads the reply against the numbered snapshot; code keeps what it accepts. Returns the plan
     {"edits", "additions", "unclear", "problems"}, plain JSON so it can be stored before anything changes."""
-    payload = {"facts": [{k: item.get(k) for k in ("n", "topic", "text", "recorded_on", "source", "shown")} for item in stored["facts"]],
+    payload = {"facts": [{k: None if k == "text" and item.get("topic") in OWN_WORDS else item.get(k)
+                          for k in ("n", "topic", "text", "recorded_on", "source", "shown")} for item in stored["facts"]],
                "client_reply": mask_identifiers(reply), "message_date": f"{local_time(received_at, tz):%Y-%m-%d}",
-               "conversation": [{"client": mask_identifiers(t["client"] or ""), "smith": mask_identifiers(t["smith"] or "")}
-                                for t in history or []]}
+               "conversation": [{"client": mask_identifiers(t["client"] or ""),
+                                 "smith": mask_identifiers(_veiled(t["smith"] or "", stored))} for t in history or []]}
     text = json.dumps(payload, ensure_ascii=False, default=str)
     check_outbound(text, secrets)
     output = caller(text)
     output = output if isinstance(output, dict) else {}
     said = " ".join([reply, *(t["client"] or "" for t in history or [])])
-    edits, additions, problems = plan(stored, output, said=said)
+    edits, additions, problems = plan(stored, output, said=said, reply=reply)
     unclear = _clean_unclear(output.get("unclear"))
-    if problems and not unclear:
+    if any(not p.startswith("taste") for p in problems) and not unclear:
         unclear = "답장 가운데 일부는 어느 기억을 말씀하시는지 확실하지 않아 손대지 않았습니다. 번호와 함께 다시 적어 주십시오."
+    if any(p.startswith("taste") for p in problems):
+        unclear = f"{unclear} {TASTE_ASK}".strip()
     return {"edits": edits, "additions": additions, "unclear": unclear, "problems": problems}
 
 
-def plan(stored: dict[str, Any], output: dict[str, Any], *, said: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[str]]:
+def _veiled(answer: str, stored: dict[str, Any]) -> str:
+    """One of Smith's earlier answers in this thread without the taste lines it quoted ("7번을 지웠습니다: …"): the line
+    about a taste fact keeps its number only, and a taste text anywhere else is replaced."""
+    taste = {int(i["n"]): str(i.get("text") or "") for i in stored["facts"]
+             if i.get("topic") in OWN_WORDS and isinstance(i.get("n"), int)}
+    lines = []
+    for line in answer.split("\n"):
+        number = re.match(r"\s*·?\s*(\d+)번", line)
+        if number and int(number.group(1)) in taste:
+            line = f"· {number.group(1)}번 {VEILED}"
+        for text in sorted(filter(None, taste.values()), key=len, reverse=True):
+            line = line.replace(text, VEILED)
+        lines.append(line)
+    return "\n".join(lines)
+
+
+def own_words(quote: Any, reply: str, *, number: int | None = None) -> tuple[str | None, bool]:
+    """(The client's whole sentence or neighbouring sentences of this reply that hold `quote`, as written; whether
+    they say something of a body.) The model only points, as in a counsel (`counsel.client_sentences`). The words that
+    only address Smith are taken off the front: the fact's own number ("5번은 …") and a request to remember ("새로
+    기억해 줘: …"). A body sentence comes back whole too, so who it is about is read from the client's words and never
+    from the model's stretch ("아내는 허리가 아파서 …" pointed at as "허리가 아파", Codex review 2026-11-22, second pass).
+
+    None when the quote is not in the reply, the sentence asks, is longer than a memory line, opens with another
+    fact's number, or the quote is in several places and the fact's number does not settle which ("하늘정원 전망대는"
+    in two sentences that judge it differently, same review)."""
+    from smith import counsel
+
+    sentences, whole, starts = counsel._sentences(reply)
+    key = counsel._squeeze(quote) if isinstance(quote, str) else ""
+    if len(key) < counsel.MIN_QUOTE_CHARS:
+        return None, False
+    spans, at = set(), whole.find(key)
+    while at >= 0:
+        spans.add(tuple(n for n in range(len(sentences)) if starts[n] < at + len(key) and at < starts[n + 1]))
+        at = whole.find(key, at + 1)
+    numbered = re.compile(r"\s*(\d+)\s*번(?:은|는|도|[,:])")   # "3번은 …": a sentence addressed to fact 3.
+    if len(spans) > 1 and number is not None:
+        spans = {s for s in spans if (m := numbered.match(sentences[s[0]])) and int(m.group(1)) == number}
+    if len(spans) != 1:
+        return None, False
+    chosen = [sentences[n] for n in next(iter(spans))]
+    other = numbered.match(chosen[0])
+    if any(s.endswith("?") for s in chosen) or (other and int(other.group(1)) != number):
+        return None, False   # A question, or a sentence about another fact (for an addition, about any fact).
+    line = " ".join(memory.clean(s, limit=None) for s in chosen)
+    if not line or len(line) > memory.MAX_FACT_CHARS:
+        return None, False
+    lead = r"(?:(?:새로\s*)?(?:기억|추가|적어|메모)[^:]{0,12}:\s*)"
+    if number is not None:
+        lead = rf"(?:{number}\s*번(?:은|는|도|이)?[\s,:]+|{lead})"
+    line = re.sub(rf"^{lead}+", "", line).strip()
+    return line or None, bool(line) and health_statement(" ".join(chosen) + " ")
+
+
+def plan(stored: dict[str, Any], output: dict[str, Any], *, said: str,
+         reply: str | None = None) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[str]]:
     """The model's edits and additions that code accepts: (edits, additions, problems). `said` is what the client wrote
-    in this thread. A new text is the client's statement only when each of its figures is in `said` or, for a
+    in this thread and `reply` this message (`said` when not given). A taste line's new text is the client's own
+    sentence of `reply` that the model pointed at (`own_words`), naming what the old line names; a problem that begins
+    "taste" is asked back with TASTE_ASK. Any other new text is the client's statement only when each of its figures is in `said` or, for a
     correction, in the line it corrects (Codex review 2026-11-15: a "1.5억" read as "15억" would become the client's word).
     Edits that undo each other (a line rewritten as another that the same reply deletes or rewrites) are refused before
     anything changes. Each kept item carries whether its new text reads as a health statement."""
@@ -192,20 +275,35 @@ def plan(stored: dict[str, Any], output: dict[str, Any], *, said: str) -> tuple[
             problems.append(f"edit {raw!r}: unknown number, repeated or no action")
             continue
         new = memory.clean(edit.get("text") or "") if action == "replace" else None
+        body = False
+        if action == "replace" and numbers[n].get("topic") in OWN_WORDS:
+            from smith import counsel
+
+            new, body = own_words(edit.get("text"), said if reply is None else reply, number=n)
+            if new is None or not (body or counsel._same_subject(new, str(numbers[n]["text"]))):
+                problems.append(f"taste edit {n}: not a sentence of this reply that names what the line names")
+                continue
         if action == "replace" and (not new or not grounded(new, said, str(numbers[n]["text"]))):
             problems.append(f"edit {n}: empty replacement or a figure the client did not write")
             continue
         seen.add(n)
-        edits.append({"n": n, "item": numbers[n], "new": new, "health": bool(new and _about_health(edit, new))})
+        edits.append({"n": n, "item": numbers[n], "new": new, "health": bool(new and (body or _about_health(edit, new)))})
     edits = _without_conflicts(edits, problems)
     additions = []
     for item in (output.get("additions") or [])[:MAX_ADDS]:
         topic = item.get("topic") if isinstance(item, dict) else None
         fact = memory.clean(item.get("fact") or "") if isinstance(item, dict) else ""
+        body = False
+        if topic in OWN_WORDS and fact:
+            own, body = own_words(item.get("fact"), said if reply is None else reply)
+            if own is None:
+                problems.append("taste addition: not a sentence of this reply")
+                continue
+            fact = own
         if topic not in TOPICS_ALLOWED or not fact or not grounded(fact, said):
             problems.append("addition: no topic, empty or a figure the client did not write")
             continue
-        additions.append({"topic": topic, "fact": fact, "health": _about_health(item, fact), "own": _clients_own(item, fact)})
+        additions.append({"topic": topic, "fact": fact, "health": body or _about_health(item, fact), "own": _clients_own(item, fact)})
     return edits, additions, problems
 
 

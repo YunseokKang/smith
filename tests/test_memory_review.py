@@ -353,6 +353,121 @@ class ReplyTests(Fixture):
             with self.subTest(text=text):
                 self.assertIs(memory_qa.grounded(text, *sources), ok)
 
+    def taste_month(self):
+        """January's check with three taste lines a counsel kept; returns (snapshot, number by text)."""
+        memory.add(self.folder, "taste", "하늘정원 전망대는 야경이 좋았어.", on=date(2026, 12, 10), source="메일")
+        memory.add(self.folder, "taste", "별빛미술관 미디어아트는 별로였어.", on=date(2026, 12, 11), source="메일")
+        memory.add(self.folder, "taste", "강변 축제는 사람이 많아서 싫었어.", on=date(2026, 12, 12), source="메일")
+        self.send_month(JANUARY)
+        stored = self.snapshot(JANUARY)
+        return stored, {i["text"]: i["n"] for i in stored["facts"]}
+
+    def read(self, stored, reply, output, history=None):
+        """`memory_qa.read` with a model that answers `output`; returns (plan, the payload the model received)."""
+        sent = []
+        planned = memory_qa.read(stored, reply, received_at=at(JANUARY, 12), history=history, secrets=[], tz="Asia/Seoul",
+                                 caller=lambda payload: sent.append(payload) or output)
+        return planned, sent[0]
+
+    def test_a_taste_line_is_shown_and_corrected_in_the_clients_own_sentence(self):
+        # User decision 2026-11-22 (BUG-2026-010): what a counsel kept of the client's taste is seen and corrected here.
+        stored, number = self.taste_month()
+        view, art, fair = (number[t] for t in ("하늘정원 전망대는 야경이 좋았어.", "별빛미술관 미디어아트는 별로였어.",
+                                               "강변 축제는 사람이 많아서 싫었어."))
+        mail_text = self.sent[-1]["text"]
+        self.assertIn("하늘정원 전망대는 야경이 좋았어.", mail_text)
+        self.assertIn("취향·다녀온 곳 줄은 번호로 짚어 주십시오.", mail_text)
+        self.assertNotIn("번호로 짚어", self.sent[0]["text"])                  # December showed no taste line.
+        self.assertNotIn("상담에서만", json.dumps(stored, ensure_ascii=False) + self.sent[-1]["html"])
+        reply = (f"{view}번은 하늘정원 전망대는 야경보다 낮 풍경이 좋았어. {art}번 지워 줘. "
+                 f"{fair}번은 강변 축제는 허리가 아파서 오래 못 있었어. 새로 기억해 줘: 아내는 조용한 공방 체험을 좋아해. "
+                 "아내는 입덧이 심해서 야경은 힘들었어.")
+        no = {"about_health": "no"}
+        output = {"unclear": "", "edits": [
+            {"n": str(view), "action": "replace", "text": "하늘정원 전망대는 야경보다 낮 풍경이 좋았어", **no},
+            {"n": str(art), "action": "delete", "text": "", **no},
+            {"n": str(fair), "action": "replace", "text": "강변 축제는 허리가 아파서 오래 못 있었어", **no}],
+            "additions": [{"topic": "taste", "fact": "아내는 조용한 공방 체험을 좋아해", "whose": "other", **no},
+                          {"topic": "taste", "fact": "아내는 입덧이 심해서 야경은 힘들었어", "whose": "other", "about_health": "yes"},
+                          {"topic": "counsel", "fact": "상담 주제로는 받지 않는다.", "whose": "client", **no}]}
+        planned, payload = self.read(stored, reply, output)
+        kinds = [o["kind"] for o in memory_qa.apply(self.db, planned, on=JANUARY)]
+        self.assertEqual(kinds, ["replaced", "retired", "health-kept", "added", "health-other"])
+        self.assertEqual(len(planned["problems"]), 1)                        # The counsel topic takes no addition.
+        # The sentences are the client's, whole and as written, without the words that only address Smith.
+        taste = {f.text: f.source for f in memory.load(self.folder, private=("taste",)) if f.topic == "taste"}
+        self.assertEqual(taste, {"하늘정원 전망대는 야경보다 낮 풍경이 좋았어.": "기억 점검",
+                                 "강변 축제는 사람이 많아서 싫었어.": "메일", "아내는 조용한 공방 체험을 좋아해.": "기억 점검"})
+        shared = " ".join(f.text for f in memory.load(self.folder))          # What the finance and daily calls receive.
+        for word in ("하늘정원", "공방", "강변", "입덧"):
+            self.assertNotIn(word, shared)
+        archived = (self.folder / memory.ARCHIVE).read_text(encoding="utf-8")
+        self.assertIn("원래 줄: 2026-12-10 · 메일 · 하늘정원 전망대는 야경이 좋았어.", archived)
+        self.assertIn("지움 · 원래 줄: 2026-12-11 · 메일 · 별빛미술관 미디어아트는 별로였어.", archived)
+
+    def test_the_model_never_reads_a_taste_line_and_cannot_reword_one(self):
+        # Codex review 2026-11-22: a model that read the taste lines could file one under a shared topic (P0), and a
+        # rewrite that turned "별로였어" into "좋았어" passed, since only figures were checked (P1).
+        stored, number = self.taste_month()
+        view, art = number["하늘정원 전망대는 야경이 좋았어."], number["별빛미술관 미디어아트는 별로였어."]
+        earlier = [{"client": f"{art}번 지워 줘.",
+                    "smith": f"답장 주신 대로 반영했습니다.\n· {art}번을 지웠습니다: 별빛미술관 미디어아트는 별로였어.\n"
+                             "· 새로 기억합니다: 둘째 주 토요일에는 가족 모임이 있다."}]
+        no = {"about_health": "no"}
+        reply = f"{view}번은 하늘정원 전망대는 야경이 별로였어. 그리고 {art}번은 이제 별로야. 요즘은 어디가 좋을까?"
+        output = {"unclear": "", "edits": [
+            {"n": str(view), "action": "replace", "text": "하늘정원 전망대는 야경이 좋았어", **no},        # Reworded.
+            {"n": str(art), "action": "replace", "text": "이제 별로야", **no}],                             # Names no place.
+            "additions": [{"topic": "taste", "fact": "요즘은 어디가 좋을까", "whose": "client", **no},      # A question.
+                          {"topic": "taste", "fact": "아내는 미디어아트를 좋아한다", "whose": "other", **no}]}  # Not said.
+        planned, payload = self.read(stored, reply, output, history=earlier)
+        self.assertEqual((planned["edits"], planned["additions"]), ([], []))
+        self.assertEqual(len(planned["problems"]), 4)
+        self.assertIn(memory_qa.TASTE_ASK, planned["unclear"])
+        for text in ("하늘정원 전망대는 야경이 좋았어", "별빛미술관", "강변 축제는 사람이"):
+            self.assertNotIn(text, payload)
+        facts = {f["n"]: f for f in json.loads(payload)["facts"]}
+        self.assertEqual((facts[view]["topic"], facts[view]["text"]), ("taste", None))
+        self.assertIn("가족 모임이 있다", payload)                           # The rest of Smith's earlier answer stays.
+        self.assertIn(f"{art}번 {memory_qa.VEILED}", payload)
+        # The client's own sentence with its "별로였어" is what a right pointer keeps.
+        output["edits"][0]["text"] = "야경이 별로였어"
+        planned, _ = self.read(stored, reply, output)
+        self.assertEqual([(e["n"], e["new"]) for e in planned["edits"]], [(view, "하늘정원 전망대는 야경이 별로였어.")])
+
+    def test_a_taste_pointer_keeps_who_a_body_sentence_is_about_and_never_picks_between_two_sentences(self):
+        # Codex review 2026-11-22, second pass: a stretch cut out of "아내는 허리가 아파서 …" lost the 아내 and went to the
+        # client's own health notes; a place name written in two sentences picked the first, which said the opposite.
+        stored, number = self.taste_month()
+        view, fair = number["하늘정원 전망대는 야경이 좋았어."], number["강변 축제는 사람이 많아서 싫었어."]
+        no = {"about_health": "no"}
+        reply = (f"하늘정원 전망대는 전에는 좋았어. {view}번은 하늘정원 전망대는 이제 별로였어. "
+                 "새로 기억해 줘: 아내는 허리가 아파서 오래 못 걸었어. 저는 허리가 아파서 계단 많은 곳은 힘들어. "
+                 f"{fair}번은 강변 축제는 올해 한산해서 좋았어.")
+        output = {"unclear": "", "edits": [{"n": str(view), "action": "replace", "text": "하늘정원 전망대는", **no}],
+                  "additions": [{"topic": "taste", "fact": "허리가 아파서 오래 못 걸었어", "whose": "client", **no},
+                                {"topic": "taste", "fact": "계단 많은 곳은 힘들어", "whose": "client", **no},
+                                {"topic": "taste", "fact": "하늘정원 전망대는", "whose": "client", **no},      # In two places.
+                                {"topic": "taste", "fact": "올해 한산해서 좋았어", "whose": "client", **no}]}  # Fact 3's.
+        planned, _ = self.read(stored, reply, output)
+        self.assertEqual([(e["n"], e["new"]) for e in planned["edits"]], [(view, "하늘정원 전망대는 이제 별로였어.")])
+        self.assertEqual([(a["fact"], a["health"], a["own"]) for a in planned["additions"]],
+                         [("아내는 허리가 아파서 오래 못 걸었어.", True, False),
+                          ("저는 허리가 아파서 계단 많은 곳은 힘들어.", True, True)])
+        self.assertEqual(len(planned["problems"]), 2)
+        kinds = [o["kind"] for o in memory_qa.apply(self.db, planned, on=JANUARY)]
+        self.assertEqual(kinds, ["replaced", "health-other", "health-noted"])
+        notes = (self.db.parent / "health" / "client-notes.md").read_text(encoding="utf-8")
+        self.assertIn("저는 허리가 아파서 계단 많은 곳은 힘들어.", notes)
+        self.assertNotIn("오래 못 걸었어", notes)
+        self.assertNotIn("허리", " ".join(f.text for f in memory.load(self.folder, private=True)))
+        # Pointed at with another fact's number in front, or with no number to settle two places: asked back.
+        output = {"unclear": "", "additions": [], "edits": [
+            {"n": str(view), "action": "replace", "text": "강변 축제는 올해 한산해서 좋았어", **no}]}
+        self.assertEqual(self.read(stored, reply, output)[0]["edits"], [])
+        self.assertEqual(memory_qa.own_words("하늘정원 전망대는", "하늘정원 전망대는 좋았어. 하늘정원 전망대는 별로였어."),
+                         (None, False))
+
     def test_a_confirmation_alone_changes_nothing(self):
         (result,), _ = self.answer_with({"edits": [], "additions": [], "unclear": ""})
         self.assertEqual(result["text"], "모두 그대로 두겠습니다. 확인해 주셔서 감사합니다.")

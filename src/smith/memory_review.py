@@ -6,7 +6,10 @@ own words, so every line shows when and through which channel the client said it
 The mail is code alone, with no model: up to `[memory_review] size` facts (default 12), the never-shown ones first
 (newest first, so the month's new facts lead), then the ones shown longest ago, so the whole memory cycles in a few
 months. Which fact was shown when is read back from the sent snapshots (kept a year, `ledger.SNAPSHOT_KEEP_DAYS`), so no
-state file is needed. The counsel topic stays out (`memory.PRIVATE`: only the counsel thread reads it).
+state file is needed. The counsel topic stays out (`memory.PRIVATE`: only the counsel thread reads it). The taste
+lines a counsel kept (what the client said of a place or an outing, BUG-2026-010) are shown like any other fact: they
+are the client's own sentences, the mail goes to the client alone, and this is where the client sees and corrects what
+the weekend picks lean on (user decision 2026-11-22).
 
 Sending follows the health letter's run discipline: one run per month in the shared run table (`product = "memory"`,
 key "memory:YYYY-MM"), claimed atomically, `sending` committed before the Gmail request, never resent after an
@@ -36,7 +39,12 @@ WEEKDAY_NAMES = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturd
 HOW_TO = ('틀렸거나 바뀐 것이 있으면 이 메일에 번호와 함께 답장해 주십시오. 예: "3번 지워 줘", "5번은 이제 전세로 바뀌었어", '
           '"새로 기억해 줘: …". 답장이 없으면 아무것도 바꾸지 않습니다.')
 FOOTER = ("여기 보이지 않는 기억도 내용을 적어 답장하시면 찾아서 고칩니다. 지우거나 고친 줄은 기억 폴더의 archive에 원래 모습 그대로 "
-          "남습니다. 상담 메일에서 들은 것은 상담 스레드에서만 다루므로 이 목록에 넣지 않았습니다.")
+          "남습니다. 상담 메일에서 들은 것 가운데 다녀온 곳과 취향에 관한 말씀은 이 목록에 있습니다. 상담에서 들은 그 밖의 "
+          "이야기는 상담 스레드에서만 다루므로 넣지 않았습니다.")
+# The private topic this mail still shows: the client's own words about places and outings (`memory.PRIVATE`).
+SHOWN_PRIVATE = ("taste",)
+TASTE_HOW_TO = ("취향·다녀온 곳 줄은 번호로 짚어 주십시오. 고칠 때는 장소 이름을 넣은 문장으로 적어 주시면 그 문장 그대로 "
+                "남깁니다.")
 Sender = Any
 
 
@@ -131,11 +139,12 @@ def render(data: dict[str, Any]) -> tuple[str, str, str]:
     groups = ([("지난 점검 뒤 새로 기억한 것", [i for i in shown if i["new"]]), ("그 밖에 확인할 것", [i for i in shown if not i["new"]])]
               if data["last_review"] else [("기억하고 있는 것", shown)])
     cards = "".join(_card(title, "", "".join(_row(i) for i in items)) for title, items in groups if items)
-    hero = _card("기억 점검", escape(lead) + f'<div style="margin-top:8px;color:{BODY}">{escape(HOW_TO)}</div>', "", accent=True)
+    how_to = HOW_TO + (f" {TASTE_HOW_TO}" if any(i["topic"] in SHOWN_PRIVATE for i in shown) else "")
+    hero = _card("기억 점검", escape(lead) + f'<div style="margin-top:8px;color:{BODY}">{escape(how_to)}</div>', "", accent=True)
     footer = (f'<tr><td style="padding:4px 6px 12px"><div style="font-size:12px;line-height:1.6;color:{MUTED}">'
               f'{escape(FOOTER)}</div></td></tr>')
     html = _page(hero + cards + footer, "Smith 기억 점검")
-    lines = [subject, "", lead, HOW_TO, ""]
+    lines = [subject, "", lead, how_to, ""]
     for title, items in groups:
         if items:
             lines += [f"[{title}]"] + [f"{i['n']}. {i['text']} ({memory.TOPICS.get(i['topic'], '기타')}, {_when(i)})"
@@ -188,7 +197,7 @@ def as_line(result: dict[str, Any]) -> str:
 
 def build(db: Path, config: dict[str, Any], *, now: datetime, day: date) -> dict[str, Any]:
     """The month's data from the memory folder as it is now and the checks sent before."""
-    facts = memory.load(memory.directory(db))   # The counsel topic stays out (memory.PRIVATE).
+    facts = memory.load(memory.directory(db), private=SHOWN_PRIVATE)   # The counsel topic stays out (memory.PRIVATE).
     with closing(ledger.connect_read_only(db)) as conn:
         shown, last = shown_history(conn, now=now)
     data = assemble(facts, day=day, shown=shown, last_review=last, size=settings(config)["size"])
