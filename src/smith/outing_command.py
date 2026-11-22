@@ -86,7 +86,7 @@ def search(db: Path, config: dict[str, Any], now: datetime, *, words: str = "", 
     rest_days, _ = holidays.cached(holidays.path(db))
     days = outing.weekend(now.date(), rest_days)
     try:
-        facts = memory.load(memory.directory(db))
+        facts = memory.load(memory.directory(db), private=("taste",))   # Read here as tag weights only, by code.
     except (OSError, UnicodeDecodeError):
         raise outing.OutingUnavailable("memory-unreadable") from None
     taste = outing.taste_from_memory(facts)
@@ -152,7 +152,7 @@ def district_named(words: str) -> str | None:
 
 def _taste(db: Path) -> int:
     try:
-        taste = outing.taste_from_memory(memory.load(memory.directory(db)))
+        taste = outing.taste_from_memory(memory.load(memory.directory(db), private=("taste",)))
     except (OSError, UnicodeDecodeError):
         print("기억 파일을 읽지 못했습니다.")
         return 2

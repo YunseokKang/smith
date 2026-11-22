@@ -37,11 +37,17 @@ from typing import Any
 from smith.payload import mask_identifiers
 
 TOPICS = {"profile": "가구·인적 사항", "property": "부동산·주거", "plan": "계획·일정", "preference": "선호·원칙",
-          "family": "가족·지인", "other": "기타", "counsel": "상담에서 들은 것"}   # family: tastes and facts behind gift ideas (FR-31 ②).
+          "family": "가족·지인", "other": "기타", "counsel": "상담에서 들은 것",   # family: tastes and facts behind gift ideas (FR-31 ②).
+          # What the client said of a place, an outing or an experience, and how they want recommendations (user decision
+          # 2026-11-22), as they wrote it in a counsel reply.
+          "taste": "취향·다녀온 곳"}
 PINNED = ("profile", "preference")   # Always sent: they shape every answer.
 # Read only by the thread that wrote them (FR-49, review 2026-11-01): what the client says in a counsel may be about
 # anything, the body included, so it never reaches the finance, daily or health calls through the shared memory.
-PRIVATE = ("counsel",)
+# The taste lines are the client's whole sentences, which may say something of a body no word list catches ("아내는
+# 입덧이 심해서 야경은 힘들었어", Codex review 2026-11-22): they are read only by the counsel letters and, as tag weights
+# worked out in code, by the weekend outing picks (`load(private=("taste",))`).
+PRIVATE = ("counsel", "taste")
 MAX_FACT_CHARS = 300
 BUDGET_CHARS = 4000                  # About 25 facts; beyond this only the most relevant are sent.
 _ENTRY = re.compile(r"^- (?:(\d{4}-\d{2}-\d{2}) · ([^·]{1,20}) · )?(.+)$")
@@ -71,18 +77,20 @@ def directory(db: Path) -> Path:
     return Path(db).parent / "memory"
 
 
-def clean(text: str) -> str:
-    """One line, identifiers and building or unit numbers removed, at most MAX_FACT_CHARS."""
+def clean(text: str, *, limit: int | None = MAX_FACT_CHARS) -> str:
+    """One line, identifiers and building or unit numbers removed, at most `limit` characters (None: not cut, for a
+    caller that must not store a sentence without its end)."""
     text = _UNIT.sub("(동·호 생략)", mask_identifiers(" ".join(str(text).split())))
-    return text.replace("((동·호 생략))", "(동·호 생략)")[:MAX_FACT_CHARS].strip()
+    return text.replace("((동·호 생략))", "(동·호 생략)")[:limit].strip()
 
 
-def load(folder: Path, *, private: bool = False) -> list[Fact]:
+def load(folder: Path, *, private: bool | tuple[str, ...] = False) -> list[Fact]:
     """Every bullet of every Markdown file in `folder`; a file whose name is not a topic counts as "other". The
-    PRIVATE topics are left out unless `private` is set (the counsel thread and the client's own listing)."""
+    PRIVATE topics are left out unless `private` is True (the counsel thread and the client's own listing) or names
+    them (the outing picks read ("taste",))."""
     facts = []
     for path in sorted(folder.glob("*.md")) if folder.is_dir() else []:
-        if path.stem in PRIVATE and not private:
+        if path.stem in PRIVATE and private is not True and path.stem not in (private or ()):
             continue
         topic = path.stem if path.stem in TOPICS else "other"
         for line in path.read_text(encoding="utf-8-sig").splitlines():
@@ -242,12 +250,12 @@ def _unlock(handle: Any) -> None:
         fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
 
-def retrieve(facts: list[Fact], query: str, *, budget: int = BUDGET_CHARS) -> list[Fact]:
-    """The facts to send with one call: pinned topics first, then the most relevant, within `budget`."""
+def retrieve(facts: list[Fact], query: str, *, budget: int = BUDGET_CHARS, pinned_topics: tuple[str, ...] = PINNED) -> list[Fact]:
+    """The facts to send with one call: pinned topics first (newest first), then the most relevant, within `budget`."""
     if sum(len(f.text) for f in facts) <= budget:
         return sorted(facts, key=_recency, reverse=True)
-    pinned = sorted((f for f in facts if f.topic in PINNED), key=_recency, reverse=True)
-    others = [f for f in facts if f.topic not in PINNED]
+    pinned = sorted((f for f in facts if f.topic in pinned_topics), key=_recency, reverse=True)
+    others = [f for f in facts if f.topic not in pinned_topics]
     weights = _idf(others)
     wanted = _bigrams(query)
     others.sort(key=lambda f: (sum(weights[g] for g in _bigrams(f.text) & wanted), _recency(f)), reverse=True)

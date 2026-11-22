@@ -47,16 +47,19 @@ HISTORY_KEEP_DAYS = 120
 # Tags: reader label and the words that name them, in the client's memory or in an event's title.
 TAGS: dict[str, tuple[str, tuple[str, ...]]] = {
     "art": ("미술·전시", ("미술", "전시", "갤러리", "미술관", "사진전", "비엔날레", "아트페어", "작품전", "개인전", "기획전")),
+    # Light and screens one walks into (the client's feedback of 2026-11-21: "미디어 아트와 멋진 야경조합").
+    "media": ("미디어아트·야경", ("미디어아트", "미디어 아트", "미디어파사드", "몰입형", "야경", "전망대", "일루미네이션",
+                            "루미나리에", "빛축제", "라이트쇼", "프로젝션")),
     "history": ("역사·문화유산", ("역사", "박물관", "고궁", "궁궐", "유적", "문화유산", "국가유산", "전통", "한옥", "왕릉")),
     "books": ("인문·책", ("인문", "철학", "고전", "독서", "서점", "도서관", "문학", "북토크", "낭독", "에세이")),
     "music": ("음악 공연", ("클래식", "음악회", "콘서트", "오케스트라", "국악", "재즈", "리사이틀", "독주회", "독창회", "실내악")),
     "stage": ("무대 공연", ("뮤지컬", "연극", "오페라", "무용", "발레")),
     "nature": ("자연·산책", ("산책", "공원", "숲", "정원", "수목원", "자연", "호수", "단풍", "둘레길", "트레킹", "경관")),
-    "drive": ("드라이브·근교", ("드라이브", "근교", "바다", "해안", "전망대", "여행지")),
+    "drive": ("드라이브·근교", ("드라이브", "근교", "바다", "해안", "여행지")),
     "food": ("미식", ("미식", "다이닝", "맛집", "푸드", "디저트", "와인", "커피", "티룸", "먹거리")),
     "wellness": ("운동·웰니스", ("테니스", "웰니스", "요가", "명상", "스파", "러닝", "마라톤", "자전거")),
-    "festival": ("축제", ("축제", "페스티벌", "불꽃", "등불", "빛축제")),
-    "craft": ("체험", ("체험", "공방", "원데이", "만들기", "클래스", "워크숍")),
+    "festival": ("축제", ("축제", "페스티벌", "불꽃", "등불", "빛축제", "이벤트", "크리스마스", "핼러윈", "벚꽃")),
+    "craft": ("체험", ("체험", "공방", "원데이", "만들기", "클래스", "워크숍", "즐길거리")),
     "shopping": ("쇼핑·마켓", ("쇼핑", "팝업", "마켓", "장터", "플리마켓", "아울렛")),
 }
 # A memory fact counts as taste only when it is about liking or leisure (finance principles also say 역사·전통).
@@ -76,7 +79,9 @@ INDOOR_PLACE = ("홀", "극장", "센터", "관", "로비", "층", "B1", "실")
 WEEKDAYS_ONLY = re.compile(r"평일|월(?:요일)?\s*[-~]\s*금")
 WEEKEND_OPEN = re.compile(r"토|주말|매일|연중|공휴일|일요일|[-~]\s*일(?![가-힣])")
 # Taste sentences: a clause with one of these is a dislike (or unclear), never a liking (Codex review 2026-11-18).
-NEGATIVE = ("싫", "않", "별로", "피하", "꺼리", "질색", "관심 없", "흥미 없", "안 좋아", "안 가", "못 가")
+NEGATIVE = ("싫", "않", "별로", "피하", "꺼리", "질색", "관심 없", "흥미 없", "안 좋아", "안 가", "못 가", "실망")
+# A clause that says the client did not get to it ("전시는 못봤어") tells neither liking nor dislike.
+UNSEEN = re.compile(r"못\s*(?:봤|봐서|보았|본|갔|들어갔|탔)|안\s*(?:봤|갔|들어갔)|지\s*(?:못했|못해|못한)")
 DISLIKED = 0.15
 _CLAUSE = re.compile(r"[,.;!?\n]|(?<=[가-힣])(?:고|지만|는데|며|면서)\s")
 KID_TITLE = ("어린이", "유아", "키즈", "아동", "초등", "청소년", "아기", "그림책", "동요")
@@ -164,16 +169,18 @@ def days_label(days: list[date]) -> str:
 # ------------------------------------------------------------------------------------------------------------- taste
 
 def taste_from_memory(facts: list[memory.Fact]) -> Taste:
-    """Tags from the client's own preference facts that talk about liking or leisure, read clause by clause: a tag in
-    a clause with a negative word ("미술 전시는 싫고", "좋아하지 않아요") is a dislike, never a liking; a tag both
-    liked and disliked is unclear and stays neutral. Every tag never mentioned is neutral."""
+    """Tags from the client's own words: every line of the taste topic (what they said of places and outings, mostly
+    in a counsel reply) and the preference facts that talk about liking or leisure. Read clause by clause: a tag in
+    a clause with a negative word ("미술 전시는 싫고", "좋아하지 않아요") is a dislike, never a liking; a clause saying
+    they did not get to it ("전시는 못봤어") counts for neither; a tag both liked and disliked is unclear and stays
+    neutral. Every tag never mentioned is neutral."""
     liked: dict[str, str] = {}
     disliked: dict[str, str] = {}
     for fact in facts:
-        if fact.topic != "preference" or not any(cue in fact.text for cue in TASTE_CUES):
+        if fact.topic != "taste" and (fact.topic != "preference" or not any(cue in fact.text for cue in TASTE_CUES)):
             continue
         for clause in _CLAUSE.split(fact.text):
-            if not clause or not clause.strip():
+            if not clause or not clause.strip() or UNSEEN.search(clause):
                 continue
             side = disliked if any(n in clause for n in NEGATIVE) else liked
             for tag, (_, words) in TAGS.items():

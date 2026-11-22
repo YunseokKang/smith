@@ -512,7 +512,9 @@ v3는 공급자 동기화 시도의 성공·실패를 남기는 `sync_runs` 표�
 
 - 저장: 원장 옆 `data/memory/<주제>.md`(Git 제외, 원장과 같은 보호 규칙). 주제는 `profile`(가구·인적 사항),
   `property`(부동산·주거), `plan`(계획·일정), `preference`(선호·원칙), `family`, `other`, 그리고 `counsel`(상담에서 들은 것,
-  `memory.PRIVATE`: 상담 답변과 `smith memory list|search`만 읽고 다른 호출의 `memory.load`에는 빠진다, FR-49). 줄 하나가 사실 하나이고
+  `memory.PRIVATE`: 상담 답변과 `smith memory list|search`만 읽고 다른 호출의 `memory.load`에는 빠진다, FR-49), `taste`(취향·다녀온
+  곳: 상담 답장에서 고객이 한 취향 말을 쓴 그대로, 2026-11-22; 이것도 `memory.PRIVATE`이고 상담 답변과 나들이 추천의 분류 읽기만
+  `memory.load(private=("taste",))`로 읽는다). 줄 하나가 사실 하나이고
   `- YYYY-MM-DD · 출처 · 내용` 형식이다. 사람이 직접 쓴 `- 내용` 줄도 읽으며(날짜 없음, 출처 "직접 작성"), 주제가 아닌
   파일 이름은 `other`로 본다. 들여 쓴 줄과 본문 문장은 읽지 않는다. 고치거나 지우려면 파일을 편집하거나 기억 점검 메일에
   답장한다(아래). 쓰기는 폴더 잠금 안에서 한다: `.write.lock` 핸들에 OS 파일 잠금(Windows `msvcrt.locking`, 그 밖은 `flock`)을

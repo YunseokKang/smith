@@ -931,13 +931,22 @@ def _remember(db: Path, question: Question, result: dict[str, Any], tz: str) -> 
     if question.product == "partner":
         return {}
     on = local_time(question.received_at, tz).date()
-    saved = 0
+    folder, saved, retired = memory.directory(db), 0, 0
     try:
+        # Lines the message corrected go to the archive first (a counsel letter, FR-49), then what it stated.
+        for file, text in result.get("retire") or []:
+            fact = memory.find(folder, text, file=file)
+            retired += fact is not None and memory.revise(folder, fact, replacement=None, on=on, source="메일") == "retired"
         for topic, text in result["remember"]:
-            saved += memory.add(memory.directory(db), topic, text, on=on, source="메일") is not None
-    except OSError as error:
+            # A taste line the counsel-only topic already holds word for word moves to the taste topic: `add` would
+            # take it for remembered and the outing picks would never read it (Codex review 2026-11-22).
+            twin = memory.find(folder, text, file="counsel") if topic == "taste" else None
+            if twin:
+                memory.revise(folder, twin, replacement=None, on=on, source="메일")
+            saved += memory.add(folder, topic, text, on=on, source="메일") is not None
+    except (OSError, UnicodeDecodeError) as error:
         return {"remembered": saved, "memory_error": type(error).__name__}
-    return {"remembered": saved}
+    return {"remembered": saved, **({"retired": retired} if retired else {})}
 
 
 def _finish(db: Path, question: Question, status: str, now: datetime, *, answer_id: str | None = None,

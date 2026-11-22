@@ -82,6 +82,19 @@ class TasteTest(unittest.TestCase):
         self.assertNotIn("nature", taste.weights)
         self.assertEqual(outing.taste_from_memory([]).liked(), [])
 
+    def test_what_the_client_said_after_an_outing_counts(self) -> None:
+        # The taste topic holds the client's feedback as written (a counsel reply, 2026-11-22): no leisure cue is
+        # asked of it, and a place they did not get to see says nothing about liking it.
+        facts = [memory.Fact("taste", "전망대가 가장 좋았어. 미디어 아트와 멋진 야경조합이 만족도가 높았어. 미술관은 전시는 못봤어.", None, "메일"),
+                 memory.Fact("taste", "색다른 이벤트와 체험거리가 많고 깔끔하고 그래서", None, "메일"),
+                 memory.Fact("counsel", "클래식 공연이 좋았어", None, "메일")]      # A counsel-only line is not read here.
+        taste = outing.taste_from_memory(facts)
+        self.assertEqual(set(taste.liked()), {"media", "festival", "craft"})
+        self.assertNotIn("art", taste.weights)
+        for unseen in ("미술관 전시는 보지 못했어.", "미술관 전시는 못 봤어.", "전시는 못봐서 다음에 가려고"):
+            with self.subTest(unseen=unseen):
+                self.assertEqual(outing.taste_from_memory([memory.Fact("taste", unseen, None, "메일")]).weights, {})
+
     def test_a_dislike_is_never_a_liking(self) -> None:
         def taste(text: str) -> outing.Taste:
             return outing.taste_from_memory([memory.Fact("preference", text, None, "메일")])

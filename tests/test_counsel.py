@@ -543,6 +543,78 @@ class CounselPipelineTests(unittest.TestCase):
         self.assertEqual([f.topic for f in memory.load(folder)], ["preference"])
         self.assertIn("아내는 수유 중이다", [f.text for f in memory.load(folder, private=True)])
 
+    def test_taste_feedback_is_kept_whole_and_shared_and_corrects_what_was_remembered(self):
+        # The feedback of 2026-11-21: the letter promised to keep it and to correct the earlier line, but an unfinished
+        # sentence was dropped, the rest stayed in the counsel-only topic and nothing was corrected. Now the model only
+        # points at the client's sentences: code keeps them whole, as written, under the shared taste topic.
+        folder = memory.directory(self.db)
+        memory.add(folder, "counsel", "오늘 미술관이랑 전망대 만족도 좋았어.", on=date(2026, 10, 31), source="메일")
+        memory.add(folder, "preference", "분기마다 리밸런싱한다", on=date(2026, 10, 2), source="대화")
+        said = ("전망대가 가장 좋았어. 미디어 아트와 멋진 야경조합이 만족도가 높았어. 미술관은 전시는 못봤어. 백화점은\n색다른 이벤트가 "
+                "기억에남고. 이렇게 체험거리가 많고 깔끔하고 그래서")
+        output = {"answer": "전망대가 가장 좋으셨군요.", "follow_up": [], "health_statements": [],
+                  "remember": [{"topic": "preference", "fact": "전망대가 가장 좋았어"}],
+                  "taste": ["전망대가 가장 좋았어", "미디어 아트와 멋진 야경조합", "전시는 못봤어", "색다른 이벤트가 기억에남고",
+                            "모델이 지어낸 말", "체험거리가 많고 깔끔하고"],
+                  "corrects": [{"old": "오늘 미술관이랑 전망대 만족도 좋았어.", "quote": "미술관은 전시는 못봤어"}]}
+        result, _ = self.answer([{**ROUTE, "domains": []}, output], question=said)
+        line = ("전망대가 가장 좋았어. 미디어 아트와 멋진 야경조합이 만족도가 높았어. 미술관은 전시는 못봤어. 백화점은 색다른 이벤트가 "
+                "기억에남고. 이렇게 체험거리가 많고 깔끔하고 그래서")
+        self.assertEqual(result["remember"], [("taste", line)])   # The unfinished sentence too; the same fact is not kept twice.
+        # Only a line a counsel wrote, named exactly, with the client's own whole sentence about it beside it: not a
+        # stretch cut out of a denial, not a question, not a sentence about something else (Codex review 2026-11-22).
+        kept = "오늘 미술관이랑 전망대 만족도 좋았어."
+        for old, quote, message in (
+                ("분기마다 리밸런싱한다", "전망대가 가장 좋았어.", said), ("없는 줄", "전망대가 가장 좋았어.", said),
+                ("지난 상담에서 팀장 제안을 고민했다", "그건 틀렸어.", said),
+                (kept, "미술관 전시를 못 봤", "미술관 전시를 못 봤다는 건 아니야. 잘 봤고 만족했어."),
+                (kept, "미술관은 전시를 못 본 거 맞지?", "미술관은 전시를 못 본 거 맞지?"),
+                (kept, "백화점은 별로였어.", "백화점은 별로였어."),
+                (kept, "백화점은 만족도 좋았어.", "백화점은 만족도 좋았어.")):      # Only the judging words in common.
+            with self.subTest(old=old, quote=quote):
+                self.assertEqual(counsel._corrections(self.db, [{"old": old, "quote": quote}], message), [])
+        self.assertEqual(result["retire"], [("counsel", "오늘 미술관이랑 전망대 만족도 좋았어.")])
+        _, text = counsel.render(said, result)
+        self.assertIn(f"{counsel.RETIRED_LABEL}: 오늘 미술관이랑 전망대 만족도 좋았어.", text)
+        question = qa.Question("m1", "t1", None, NOW, said, "", "", "", product="counsel")
+        self.assertEqual(qa._remember(self.db, question, result, "Asia/Seoul"), {"remembered": 1, "retired": 1})
+        # The outing picks read the taste topic; the finance, daily and health calls never do (a sentence may say
+        # something of a body no word list catches: Codex review 2026-11-22).
+        self.assertEqual([f.text for f in memory.load(folder, private=("taste",)) if f.topic == "taste"], [line])
+        self.assertEqual({f.topic for f in memory.load(folder)}, {"preference"})
+        # A taste line the counsel-only topic already holds word for word moves over instead of being skipped.
+        again = {"remember": [("taste", "지난 상담에서 팀장 제안을 고민했다")]}
+        self.assertEqual(qa._remember(self.db, question, again, "Asia/Seoul"), {"remembered": 1})
+        self.assertEqual([f.topic for f in memory.load(folder, private=True) if f.text == "지난 상담에서 팀장 제안을 고민했다"], ["taste"])
+        self.assertNotIn("오늘 미술관이랑 전망대 만족도 좋았어.", [f.text for f in memory.load(folder, private=True)])
+        self.assertIn("오늘 미술관이랑 전망대 만족도 좋았어.", (folder / memory.ARCHIVE).read_text(encoding="utf-8"))
+        # The next counsel reads the taste line whatever its question is about.
+        _, calls = self.answer([{**ROUTE, "domains": []}, {"answer": "네.", "follow_up": [], "remember": [], "health_statements": []}])
+        self.assertIn(line, [f["fact"] for f in json.loads(calls[1][2])["client_memory"] if f["topic"] == "taste"])
+
+    def test_taste_sentences_are_the_clients_own_and_never_about_the_body(self):
+        long = "미술 전시는 " + "사람들이 " * 75 + "다 좋다고들 하지만 나는 싫어."
+        said = ("전시는 좋았어? 나는 좋았어. 기관지 통증 때문에 야외는 힘들었어. 아내는 야경을 좋아하지 않았어. 아내는 수유 중이라 "
+                f"와인바는 별로였어. {long}")
+        for quotes, expected in (
+                (["좋아하지"], (["아내는 야경을 좋아하지 않았어."], [])),          # The whole sentence: the 않 cannot be cut off.
+                (["전시는 좋았어"], ([], [])),                                     # A question states nothing.
+                (["야외는 힘들었어", "나는 좋았어"], (["나는 좋았어."], ["body"])),  # A sentence of the body stays out, and is told.
+                (["와인바는 별로였어"], ([], ["body"])),     # No health word a list would catch in the stretch: the sentence is read whole.
+                (["나는 싫어"], ([], ["long"])),             # Cut at a memory line's length it would say the opposite.
+                (["좋아"], ([], [])), (["없는 말이야"], ([], [])), ([None, 3], ([], []))):
+            with self.subTest(quotes=quotes):
+                self.assertEqual(counsel.client_sentences(quotes, said), expected)
+        # A unit number grows when masked: the length that counts is the stored one.
+        grown = "1203호 전시는 " + "사람들이 " * 56 + "정말 나는 싫어."
+        self.assertLessEqual(len(grown), memory.MAX_FACT_CHARS)
+        self.assertEqual(counsel.client_sentences(["나는 싫어"], grown), ([], ["long"]))
+        # A letter about the body keeps no taste, and says so.
+        output = {"answer": "쉬어 가세요.", "follow_up": [], "remember": [], "health_statements": [], "taste": ["나는 좋았어"], "corrects": []}
+        result, _ = self.answer([{**ROUTE, "domains": ["health"]}, output], question=said)
+        self.assertEqual(result["remember"], [])
+        self.assertIn("취향 기억에 넣지 않았어요", result["memos"][-1])
+
     def test_domains_override_skips_the_router(self):
         output = {"answer": "메모만 보고 말씀드려요.", "follow_up": [], "remember": [], "health_statements": []}
         result, calls = self.answer([output], domains_override=[])
