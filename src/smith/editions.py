@@ -202,6 +202,7 @@ EDITIONS: dict[str, Edition] = {e.key: e for e in (
 # and spending room, the lease deposit. A per-person letter shows them under "우리 집 …" as 두 분께 드리는 제안, so two
 # letters never each read the same room as their own to spend (sample 2026-11-08).
 HOUSEHOLD_PROPOSALS = frozenset({"emergency-reserve", "surplus-plan", "spending-room", "lease-return"})
+CARDS = 3  # Proposal cards in one block; the rest are listed by their headlines.
 
 # The weekly plan when [reports.editions] does not say otherwise.
 DEFAULT_PLAN = {"monday": "overview", "tuesday": "markets", "wednesday": "property", "thursday": "rates",
@@ -212,6 +213,31 @@ KINDS = tuple(EDITIONS) + LEGACY
 def of(kind: str) -> Edition | None:
     """The edition of a report kind; None for the two original kinds (full Monday, short Thursday)."""
     return EDITIONS.get(kind)
+
+
+def full_cards(kind: str) -> bool:
+    """Whether a report of `kind` draws its proposal cards in full, a row per point with its first sentence (why now,
+    the market or policy context, timing): every report but the overview, which lists each proposal briefly and
+    points to its themed day, and the original short Thursday check. The first reader reads what this draws."""
+    return kind not in ("overview", "thursday")
+
+
+def folds_pending(kind: str) -> bool:
+    """Whether a letter of `kind` folds the cards still waiting for a decision into one "결정 대기" line, their reasoning
+    a reply away (report design §51): an edition that asks for it among those drawing their cards in full."""
+    edition = EDITIONS.get(kind)
+    return edition is not None and edition.compact_pending and full_cards(kind)
+
+
+def card_blocks(kind: str, proposals: list[Any]) -> list[list[Any]]:
+    """The proposals (in the letter's order) a letter of `kind` draws as cards, block by block: a per-person letter has
+    the reader's own and then the household's (HOUSEHOLD_PROPOSALS, report design §42), every other report one block;
+    each block draws its first CARDS and lists the rest by their headlines."""
+    edition = EDITIONS.get(kind)
+    if edition is not None and edition.personal:
+        return [[p for p in proposals if p.key not in HOUSEHOLD_PROPOSALS][:CARDS],
+                [p for p in proposals if p.key in HOUSEHOLD_PROPOSALS][:CARDS]]
+    return [proposals[:CARDS]]
 
 
 def personalized(kind: str) -> bool:

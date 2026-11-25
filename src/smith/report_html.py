@@ -25,6 +25,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from html import escape
 from typing import Any
 
+from smith.fmt import first_sentence as _first_sentence
 from smith.fmt import josa, particle
 from smith.fmt import short_won as _short
 from smith import editions, home_news, korean, pension, pension_chart, picks, principles, proposals, stress, tax
@@ -91,7 +92,7 @@ def render(data: dict[str, Any]) -> tuple[str, str]:
     if edition is not None:
         return _render_edition(data, edition)
     status, reasons = _status(data)
-    full = data["kind"] != "thursday"
+    full = editions.full_cards(data["kind"])
     advice = data.get("advice") or {"proposals": [], "strategy": [], "assumptions": []}
     story = data.get("narrative") or {}
     bands = [_band(DARK, _header(data, action=_action(data, status), pending=len(advice.get("undetermined") or []))
@@ -691,7 +692,7 @@ def _split_bands(data: dict[str, Any], edition: editions.Edition, renderers: dic
     own = {**advice, "proposals": [p for p in advice["proposals"] if p.key not in editions.HOUSEHOLD_PROPOSALS]}
     both = {**advice, "undetermined": [],
             "proposals": [p for p in advice["proposals"] if p.key in editions.HOUSEHOLD_PROPOSALS]}
-    full = edition.key != "overview"   # The overview carries every proposal briefly, pointing to its themed day.
+    full = editions.full_cards(edition.key)
     proposals = (_proposals(own, full, edition=edition, data=data) if own["proposals"] or advice.get("undetermined")
                  else "")
     household_proposals = (_proposals(both, full, edition=edition, heading="두 분께 드리는 제안", data=data)
@@ -1569,18 +1570,12 @@ def _tile_grid(tiles: list[tuple[Any, ...]]) -> str:
             f'cellspacing="0">{grid}</table></td></tr>')
 
 
-CARDS = 3  # Proposal cards in one block; the rest are listed by their headlines.
+CARDS = editions.CARDS
 
 
 def _card_blocks(data: dict[str, Any]) -> list[list[Proposal]]:
-    """The proposals a letter shows as cards, block by block: a per-person letter has the reader's own and then the
-    household's (editions.HOUSEHOLD_PROPOSALS, report design §42), every other report has one block."""
-    found = (data.get("advice") or {}).get("proposals") or []
-    edition = editions.of(data["kind"])
-    if edition is not None and edition.personal:
-        return [[p for p in found if p.key not in editions.HOUSEHOLD_PROPOSALS][:CARDS],
-                [p for p in found if p.key in editions.HOUSEHOLD_PROPOSALS][:CARDS]]
-    return [found[:CARDS]]
+    """The proposals a letter shows as cards, block by block (editions.card_blocks)."""
+    return editions.card_blocks(data["kind"], (data.get("advice") or {}).get("proposals") or [])
 
 
 def card_numbers(data: dict[str, Any]) -> dict[str, int]:
@@ -1659,7 +1654,7 @@ def _proposals(advice: dict[str, Any], full: bool, edition: editions.Edition | N
         return head + f'<tr><td style="font-size:15px;line-height:1.6;color:{BODY}">{text}</td></tr>' + pending
     # On an edition that asks for it, a proposal still undecided after STALE_AFTER deliveries is one line, not a card
     # said again in full every week; moved figures or a near deadline make it a card again (report design §51).
-    compact = edition is not None and edition.compact_pending and full and today is not None
+    compact = full and today is not None and edition is not None and editions.folds_pending(edition.key)
     waiting = [p for p in proposals[:CARDS] if compact and urgency(p, today) == "decide"]
     cards = []
     for place, p in enumerate(proposals[:CARDS], 1):
@@ -2071,11 +2066,6 @@ def _strategy(tracks: list[Track], direction: str = "") -> str:
     return (f'<tr><td>{_eyebrow("전략 방향", color=ON_DARK, background=DARK_RAISED)}'
             f'{_heading("목표까지 지금 궤도에 있습니까", color=ON_DARK, size=28)}{lead}'
             f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0">{"".join(rows)}</table></td></tr>')
-
-
-def _first_sentence(text: str) -> str:
-    end = text.find(". ")  # Decimal points (3.61%) are never followed by a space.
-    return text if end < 0 else text[:end + 1]
 
 
 _LEAD_TOKENS = re.compile(r"<(/?)([a-zA-Z][a-zA-Z0-9]*)[^>]*>|\. ")

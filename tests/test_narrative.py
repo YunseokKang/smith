@@ -10,10 +10,12 @@ from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
 
+from html import escape
+
 from smith import compare, headless, ledger, memory, narrative, report_html, research
 from smith.importer import parse_import
 from smith.payload import check_outbound
-from smith.proposals import Proposal, materially_changed, snapshot
+from smith.proposals import STALE_AFTER, Proposal, materially_changed, snapshot
 from smith.records import ImportBatch, ImportRejected, Observation
 from smith.report_data import build_report
 from smith.report_html import render
@@ -426,6 +428,50 @@ class NarrativeTests(unittest.TestCase):
         with closing(ledger.connect_read_only(self.db)) as conn:
             final = ledger.latest_advice(conn, use_case=narrative.FINAL_USE_CASE)["content"]["verified"]
         self.assertEqual([i["title"] for i in final["insights"]], ["영통 토지거래허가구역"])
+
+    def test_the_first_reader_reads_exactly_what_the_mail_shows(self):
+        # The letter of 2026-11-25: the mail showed an insight's title and implication, while the reader read its body
+        # too and passed an implication that leaned on it; a note's second sentence never reached the card. Each
+        # line the reader gets is in the rendered mail, and what the mail leaves out the reader does not get. The
+        # Saturday letter folds a card still waiting for a decision into one line (Codex review 2026-11-25).
+        with closing(ledger.connect(self.db)) as conn:
+            ledger.record_research(conn, brief_id="same", created_at=AT, topics=[], outcome="success", model="fable",
+                                   brief=self.brief()["brief"])
+        cases = (("monday", True, False), ("property", True, False), ("overview", False, False),
+                 ("thursday", False, False), ("life", True, False), ("life", False, True))
+        for kind, notes_shown, waiting in cases:
+            with self.subTest(kind=kind, waiting=waiting):
+                data = self.data()
+                data["kind"] = kind
+                first, *rest = data["advice"]["proposals"]
+                if waiting:
+                    first = replace(first, priority=1, due=None, times_shown=STALE_AFTER)
+                data["advice"]["proposals"] = [first, *rest]
+                key = first.key
+                hidden = ("영통 아파트값이 3.4% 올랐습니다.", "그래서 매도 시점이 중요합니다.")
+                output = dict(EMPTY, situation=block("지금은 현금 여유를 먼저 채우실 때입니다."),
+                              proposal_notes=[{"key": key, "context": "영통 아파트값이 올랐습니다. " + hidden[1],
+                                               "refs": ["R2"]}],
+                              insights=[{"title": "영통 집값 상승", "body": hidden[0],
+                                         "implication": "팔 계획이라면 호가를 다시 보십시오.", "refs": ["R2"]}])
+                shown = []
+
+                def first_reader(letter):
+                    shown.extend(letter["blocks"])
+                    return {"notes": [], "raw_notes": 0, "overall": "", "usage": None, "model": "gpt-test"}
+                narrative.narrate(self.db, data["view"], data, now=AT, secrets=[], brief_id="same",
+                                  executable=Path("claude.exe"), runner=runner_returning(output),
+                                  first_reader=first_reader)
+                _, html = render(data)
+                self.assertEqual(data["narrative"]["status"]["reader"]["outcome"], "clear")    # The reader did read.
+                self.assertEqual("proposal_notes[0]" in {b["path"] for b in shown}, notes_shown)
+                self.assertEqual("영통 아파트값이 올랐습니다." in html, notes_shown)   # Brief or folded: no note.
+                for line in (line for b in shown for line in b["text"].split("\n")):
+                    if kind != "thursday" or not line.startswith(("영통 집값", "팔 계획")):   # No insight band on Thursday.
+                        self.assertIn(escape(line), html)
+                for text in hidden:
+                    self.assertNotIn(text, html)
+                    self.assertFalse(any(text in b["text"] for b in shown))
 
     def test_holding_opinions_are_checked_and_buying_more_carries_the_code_precondition(self):
         data = self.data()

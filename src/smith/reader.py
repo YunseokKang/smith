@@ -15,17 +15,19 @@ import json
 import re
 import subprocess
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from pathlib import Path
 from typing import Any
 
-from smith import codex, headless
+from smith import codex, fmt, headless
 from smith.headless import HeadlessError, Runner
 
 # v3 (user instruction 2026-10-27): unnatural, Korean that reads as translated or machine-written.
 # v4 (user feedback 2026-11-01): three kinds from the client's style guide (monotone, needs_list, meta_remark) and a
 # second brief for the counsel letter (COUNSEL_PROMPT), read by the same Codex reader.
-PROMPT_VERSION = "reader-v4"  # v2: the edition's theme as context, Claude fallback; v1: Codex reader.
+# v5 (client reply 2026-11-25): missing_context, a sentence leaning on what the letter never told; the blocks are the
+# mail's text (no insight body, a note's first sentence).
+PROMPT_VERSION = "reader-v5"  # v2: the edition's theme as context, Claude fallback; v1: Codex reader.
 COUNSEL_PROMPT_VERSION = "counsel-reader-v1"
 TIMEOUT_SECONDS = 300  # Codex and, when it fails fast, the fallback share this.
 FALLBACK_MODEL = headless.MODEL
@@ -33,8 +35,8 @@ FALLBACK_BUDGET_USD = "1.00"
 FALLBACK_MIN_SECONDS = 60  # Less than this left after a Codex failure: no fallback (it would only time out).
 EFFORT = "high"  # A reading task, not a search; ultra would cost the rewrite its time and the plan its quota.
 MAX_NOTES = 6
-PROBLEMS = ("jargon", "unclear_action", "vague", "missing_meaning", "hard_to_follow", "contradiction", "tone", "unnatural",
-            "monotone", "needs_list", "meta_remark")
+PROBLEMS = ("jargon", "unclear_action", "vague", "missing_meaning", "missing_context", "hard_to_follow", "contradiction",
+            "tone", "unnatural", "monotone", "needs_list", "meta_remark")
 _TEXT = lambda limit: {"type": "string", "maxLength": limit}  # noqa: E731 - schema shorthand
 SCHEMA: dict[str, Any] = {
     "type": "object", "additionalProperties": False, "required": ["notes", "overall"],
@@ -64,6 +66,11 @@ What counts as a stop (the `problem` value):
 - vague: an event or risk named without its size or a concrete precedent ("나쁜 일", "악재", "변동성이 커질 수
   있습니다", "부담이 될 수 있습니다") where a size would make it real.
 - missing_meaning: a fact or number with no "so what for this household".
+- missing_context: a sentence that leans on something the letter has not told the client: a cause left out ("소득이
+  크게 늘면" with nothing saying why it would), an actor left out (who uses the average? the bank, when it checks a
+  loan), a rule, term or limit named but never explained ("적용 범위", "이 규칙", "그 한도"), or a household figure
+  without what it is of ("부족분 약 1억 원": short of what?). Read each block as if it were the only one the client
+  reads today, a week after the last letter; a short block is no excuse.
 - hard_to_follow: a sentence that must be read twice: too long, nested, an unclear subject, or too many numbers at once.
 - contradiction: two blocks that seem to tell the client opposite things (one says keep, another says reduce).
 - tone: lecturing, alarmist, flattering, or treating a guideline as a law the client broke ("원칙 위반", "기준에
@@ -90,7 +97,8 @@ Rules:
 
 Input JSON: edition (the day's report: its label and theme, or null for the full weekly report; a themed day
 covers one area on purpose, so do not mark another area's absence), and blocks, each {path, section, text}, in the
-order the client reads them.
+order the client reads them. A block's text is exactly what the mail shows of it: what is not there, the client
+never sees.
 """
 
 COUNSEL_PROMPT = """You are the first reader of a counsel letter Smith is about to send, before it reaches the client. The
@@ -145,27 +153,37 @@ them; a block that holds "- " or "1. " lines is already a list.
 SECTIONS = {"situation": "이번 주 판단", "direction": "방향", "portfolio": "투자 전체 의견", "holdings": "종목 의견",
             "proposal_notes": "제안 설명", "insights": "인사이트", "watch": "지켜볼 것", "experiences": "경험 추천",
             "relationships": "관계 자산", "household": "우리 집 문단"}
-# The prose fields of each list item, in reading order (smith.narrative's schema).
+# The prose fields of each list item the mail shows, in reading order (smith.narrative's schema, smith.report_html), so
+# the reader reads the letter the client gets. An insight's body is kept for the mail answers and never shown, and a
+# proposal card shows the first sentence of its note: on 2026-11-25 the reader read a body the client never saw and
+# passed an implication that leaned on it, and the sentence a rewrite added to a note never reached the card.
 ITEM_FIELDS = {"holdings": ("reason", "alternative", "reconsider"), "proposal_notes": ("context",),
-               "insights": ("title", "body", "implication"), "watch": ("item", "why"),
+               "insights": ("title", "implication"), "watch": ("item", "why"),
                "experiences": ("title", "body", "when"), "relationships": ("title", "body", "when")}
+FIRST_SENTENCE_ONLY = frozenset({"proposal_notes"})
 SCALARS = ("situation", "direction", "portfolio", "household")   # household: a per-person edition's (§42).
 
 # reader({"edition": {...} | None, "blocks": [...]}) -> {"notes", "raw_notes", "overall", "model", ...}
 Reader = Callable[[dict[str, Any]], dict[str, Any]]
 
 
-def blocks(output: dict[str, Any], memos: dict[str, str] | None = None) -> list[dict[str, str]]:
-    """The client-facing prose of a verified narrative, one entry per block that passed verification. Blocks put
-    back with a memo (they failed verification) are left out: they already carry a caveat."""
+def blocks(output: dict[str, Any], memos: dict[str, str] | None = None, *,
+           notes: Collection[str] | None = None) -> list[dict[str, str]]:
+    """The client-facing prose of a verified narrative as the mail shows it, one entry per block that passed
+    verification. Blocks put back with a memo (they failed verification) are left out: they already carry a caveat.
+    `notes` are the proposal keys whose note the mail draws (smith.narrative.shown_notes; None: every note); the rest
+    sit on a brief card, a folded "결정 대기" line or past the cards, where no note is shown."""
     found = []
     for path in SCALARS:
         text = (output.get(path) or {}).get("text", "")
         if text and path not in (memos or {}):
             found.append({"path": path, "section": SECTIONS[path], "text": text})
     for field, names in ITEM_FIELDS.items():
+        shown = fmt.first_sentence if field in FIRST_SENTENCE_ONLY else str
         for index, item in enumerate(output.get(field) or []):
-            text = "\n".join(item[name] for name in names if item.get(name))
+            if field == "proposal_notes" and notes is not None and item.get("key") not in notes:
+                continue
+            text = "\n".join(shown(item[name]) for name in names if item.get(name))
             if text and "memo" not in item:
                 found.append({"path": f"{field}[{index}]", "section": SECTIONS[field], "text": text})
     return found

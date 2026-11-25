@@ -47,7 +47,7 @@ from smith import (adviser, editions, fundamentals, future_income, headless, hol
                    pension, people, perspective, principles, reader, research, stress, tax)
 from smith.fmt import short_won
 from smith.payload import PayloadRejected, build_context, check_outbound, won
-from smith.proposals import Proposal, home_gap_counts, trim_destination, trim_schedule
+from smith.proposals import Proposal, home_gap_counts, trim_destination, trim_schedule, urgency
 
 logger = logging.getLogger(__name__)
 
@@ -66,7 +66,7 @@ logger = logging.getLogger(__name__)
 # v32: no per-sentence law caveat; the footer says it once (user decision 2026-11-02); the check no longer asks for it.
 # v33: holdings[].week_change and index_moves; a holding that moved 10% or more opens its reason with why (2026-11-03).
 # v34: tax.realized_this_year, this year's sales with their estimated gains and the deduction left (2026-11-03).
-PROMPT_VERSION = "narrative-v48"   # v48: the home gap is what is left after the homes' sale, one order for the money of a stock sale, a rule change with its scope and date (§54); v47: one split of the month's surplus and no restating of an unchanged reference group (§51); v46: the reader's pension tax by age, the private-pension limit, the target net of the health-insurance premium (§50); v45: a single annuity is "보유 연금보험", not "연금보험 1" (§48); v44: the week's net-worth change only on the overview, whose holdings a share is of (§47); v43: relationships and close_people on the tax day (§43); v42: replies_recorded (the spouse's replies are answered, their facts not kept); v41: the money needed outside the pensions in the client's wording; v40: the overview per person, whose pay; v39: property and life days per person (§42).
+PROMPT_VERSION = "narrative-v49"   # v49: what the mail shows, each card stands alone, the insight's title is its meaning here (§55); v48: the home gap is what is left after the homes' sale, one order for the money of a stock sale, a rule change with its scope and date (§54); v47: one split of the month's surplus and no restating of an unchanged reference group (§51); v46: the reader's pension tax by age, the private-pension limit, the target net of the health-insurance premium (§50); v45: a single annuity is "보유 연금보험", not "연금보험 1" (§48); v44: the week's net-worth change only on the overview, whose holdings a share is of (§47); v43: relationships and close_people on the tax day (§43); v42: replies_recorded (the spouse's replies are answered, their facts not kept); v41: the money needed outside the pensions in the client's wording; v40: the overview per person, whose pay; v39: property and life days per person (§42).
 MODEL = headless.MODEL
 # A runaway guard, not a cost limit (flat-rate subscription): the markets day cost 4.39 USD on 2026-10-27 and, with a
 # payload a fifth larger, ran past 5.00 on 2026-11-03 (error_max_budget_usd), so that report went out without opinions.
@@ -128,7 +128,9 @@ NARRATIVE_SCHEMA: dict[str, Any] = {
             "properties": {"key": _TEXT(40), "context": _TEXT(160), "refs": _REFS}}},
         "insights": {"type": "array", "maxItems": 2, "items": {
             "type": "object", "additionalProperties": False, "required": ["title", "body", "implication", "refs"],
-            "properties": {"title": _TEXT(60), "body": _TEXT(160), "implication": _TEXT(120), "refs": _REFS}}},
+            # The implication is all the mail shows under the title (report design §55): room for the rule in a
+            # clause, why it touches the household and what to do, which 120 characters squeezed out on 2026-11-25.
+            "properties": {"title": _TEXT(60), "body": _TEXT(160), "implication": _TEXT(170), "refs": _REFS}}},
         "watch": {"type": "array", "maxItems": 2, "items": {
             "type": "object", "additionalProperties": False, "required": ["item", "why", "refs"],
             "properties": {"item": _TEXT(80), "why": _TEXT(100), "refs": _REFS}}},
@@ -180,9 +182,13 @@ Nine principles of the writing (the hard rules at the end are checked by code):
    ("금리 1.5%p 상승과 소득 중단이 함께 오는 가정에서는", "고객님 말씀대로라면", "전망이지만"). Write about a quarter of what you would
    naturally write, the takeaway only. Hard limits in characters (code cuts anything longer): situation 250
    with its first sentence, the headline, under 90; direction 200; portfolio 400; a holding's reason 150; a
-   proposal note 150; an insight's title 50, body 150, implication 110; a watch item 70 and its why 90; an
+   proposal note 150; an insight's title 50, body 150, implication 160; a watch item 70 and its why 90; an
    experience's body 150. Keep every sentence under 90 characters: one idea per sentence, no restating of figures the charts already show, no preamble,
    no closing summary. The mail is read on a phone in the morning.
+   What the mail shows: an insight's title and implication (its body is kept for answering the client's replies and
+   is never shown); only the first sentence of a proposal note; and only the first sentence of a holding's reason
+   where the holding is listed briefly. Write the shown part so that it stands alone: a second sentence may add to
+   it, never complete it.
 3. Concrete words. Name the event and its size, never a category: not 나쁜 일, 악재, 위기, 충격, 겹치다,
    변동성, 리스크, 불확실성 or 여러 요인 on their own, but 금리 1.5%p 상승, 소득 12개월 중단, 코스피 30% 하락. The
    client must never be left asking "what, how much, and can that really happen?". For the stress scenario,
@@ -192,6 +198,14 @@ Nine principles of the writing (the hard rules at the end are checked by code):
    year, never a forecast. The emergency reserve is never explained or headlined by a gap between jobs, a job
    loss or a pay stop: say what it pays for (a large sudden bill, not selling stocks after a fall). Income stops
    belong to the stress scenario only (client 2026-10-24: a gap in pay is not a near-term risk for them).
+   Each card stands alone: the client reads it once, often a week after the last letter, and never sees the fields
+   the mail leaves out. A rule or change says who applies it and to what ("은행이 대출 심사 때 보는 소득"); why it
+   touches this household names the trigger and its date from the input (the bonus of a named month, the lease end);
+   a household figure carries its noun ("새 집 자금 부족분 약 1.5억 원", never "부족분" alone); and no card leans on a
+   word it has not explained ("적용 범위", "이 규칙", "그 한도"). When the length is tight, drop a second figure, never
+   the premise. The letter of 2026-11-25 showed only "2027년 1월부터 소득이 크게 늘면 평균 소득을 씁니다 / 적용 범위부터
+   확인해야 한도를 셀 수 있습니다", and the client asked why their income would rise, which average and why, and what
+   scope and which limit.
 4. Total balance sheet. A cash balance below the reserve target never means the household has nothing to
    spend. When sector_metrics.cash.reserve_swap.one_step is true, the reserve is filled once by selling the
    excess above the single-company limit or holdings with an exit opinion (an asset swap), and the monthly
@@ -486,11 +500,15 @@ Write:
   plainly what is not recorded and what it would change (for example "대출 시기가 기록되면 미리 갚는 비용을 계산합니다").
 - order: the proposal keys in the order the client should act on them (most important first).
 - proposal_notes: at most 3, for the proposals where the research changes the picture most, one sentence of market or policy
-  context with refs. At most one note per proposal key. Skip proposals with nothing to add. A proposal's
+  context with refs; the card shows that sentence alone, so it says what the change means for the proposal, not
+  only what changed. At most one note per proposal key. Skip proposals with nothing to add. A proposal's
   product_picks are the products Smith's review team verified and chose: you may name them as they are written;
   never name, suggest or compare any other product.
-- insights: up to 2 outside changes that matter for this household: what happened (body), what it means
-  for this household (implication), refs. Label forecasts as forecasts.
+- insights: up to 2 outside changes that matter for this household, with refs. title: what the change means for
+  this household, not the rule in the abstract ("다음 해 성과급이 대출 한도에 바로 반영되지 않을 수 있습니다", not "소득이
+  크게 늘면 평균 소득을 씁니다"). body: what happened, with its scope and date, kept for answering replies. implication:
+  shown under the title and all the client gets of the change: the rule in one clause (who applies it, from when,
+  to what), why it touches this household, and what to do or that nothing needs doing. Label forecasts as forecasts.
 - A change of law, tax or lending rule, wherever you write it (situation, insights, watch, a note): give it with the
   scope its source states (whom and which case it covers: the region, the kind of home, the household's make-up) and
   its effective date, and apply it to this household only as far as the input shows the scope fits. When the input
@@ -520,7 +538,8 @@ Write:
   client makes the decision and bears it, so give a clear opinion rather than a hedge. stance is exactly
   one of add (consider buying more), hold, trim (sell part), exit (sell all). reason: one or two sentences joining
   the company findings (results, guidance, valuation, analyst views, news; cite their R refs) with this
-  household (share, return, tax, goal dates). alternative: for trim or exit, where the money should go
+  household (share, return, tax, goal dates), its first sentence carrying the opinion's why on its own (a holding
+  listed briefly shows only that sentence). alternative: for trim or exit, where the money should go
   (another holding, a broad index fund, deposits or short-term bonds for goal money) and the tax order of
   selling; for add, what to buy it with; "" for hold if nothing to add. reconsider: the condition that
   would change the opinion. Prices are never certain: label target prices and estimates as forecasts. Code
@@ -566,7 +585,11 @@ Hard rules (checked by code; a block that breaks one is deleted):
 - If the input contains `reader_notes`, a first reader who is not a finance professional marked passages of
   `previous_output` that would stop the client (path, quote, problem, why, suggestion). Rewrite only the blocks
   named by path so that the client gets them on one reading: explain or replace the jargon, give the size or
-  precedent the input holds, say what to do and when, or that nothing needs doing. Keep each block's meaning,
+  precedent the input holds, say what to do and when, or that nothing needs doing. Supply the premise a passage
+  leans on (a cause, who applies a rule, what a figure is of) inside the part the mail shows (an insight's
+  implication, a note's first sentence). Keep the link to this household the block had and add the missing step;
+  never trade that link for a to-do ("…부터 확인해야 합니다"). A fact taken from another item says which rule it is and
+  what it means here. Keep each block's meaning,
   stance, key, symbol and refs, and every rule above. A suggestion is a colleague's idea, not evidence: never add
   a number, fact or piece of advice the input does not hold. Copy every other block from `previous_output`
   unchanged."""
@@ -1311,8 +1334,9 @@ def write(view: Any, data: dict[str, Any], brief: dict[str, Any] | None, *, secr
                 left_now = int(STAGE_SECONDS - (clock() - started))
                 return _call(text, use_case, executable, model, runner, audit, system_prompt,
                              max(READER_REWRITE_TIMEOUT_SECONDS, left_now))
+            notes = shown_notes(data, verified["order"]) if data.get("kind") else None
             verified, reading = read_and_rewrite(first_reader, verified, memos, payload, sent, secrets=secrets,
-                                                 call=call, audit=audit, kind=data.get("kind"))
+                                                 call=call, audit=audit, kind=data.get("kind"), notes=notes)
             if "cost_usd" in reading:
                 costs.append(reading["cost_usd"])
     # What stays is read off the text as it goes out (the repair and the reader's rewrite applied; Codex review
@@ -1363,18 +1387,35 @@ def _prose(output: dict[str, Any]) -> list[tuple[str, str]]:
     return found
 
 
+def shown_notes(data: dict[str, Any], order: list[str]) -> frozenset[str]:
+    """The proposal keys whose market or policy note the mail draws once the proposals take the narrative's `order`
+    (as `attach` sets them): a card drawn in full (editions.full_cards, editions.card_blocks) and not folded into the
+    one "결정 대기" line (editions.folds_pending, report design §51). The first reader reads only these notes (§55)."""
+    kind = data["kind"]
+    if not editions.full_cards(kind):
+        return frozenset()
+    by_key = {p.key: p for p in data["advice"]["proposals"]}
+    ordered = [by_key[key] for key in order if key in by_key]
+    today, fold = data["as_of"].date(), editions.folds_pending(kind)
+    return frozenset(p.key for block in editions.card_blocks(kind, ordered) for p in block
+                     if not (fold and urgency(p, today) == "decide"))
+
+
 def read_and_rewrite(first_reader: reader.Reader, output: dict[str, Any], memos: dict[str, str],
                      payload: dict[str, Any], sent: dict[str, Any], *, secrets: list[str],
                      call: Callable[[str, str], tuple[Any, str | None]],
-                     audit: Audit | None, kind: str | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
+                     audit: Audit | None, kind: str | None = None,
+                     notes: frozenset[str] | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
     """The first reader's pass over a verified narrative: (output, status). The reader sees the prose of the blocks
-    that passed; `call(text, use_case)` is the writer's rewrite of the blocks it marked. A reader or rewrite failure
-    keeps `output` as it was; only verified rewrites that keep their block's identity replace a block.
+    that passed, as the mail shows it (`notes`: the proposal keys whose note is drawn, `shown_notes`); `call(text,
+    use_case)` is the writer's rewrite of the blocks it marked. A reader or rewrite failure keeps `output` as it was;
+    only verified rewrites that keep their block's identity replace a block.
 
     Raises:
         AuditError: a call could not be recorded, so its output is withheld.
     """
-    shown = reader.blocks(output, memos)
+    # The reader reads what the mail shows (the letter of 2026-11-25): no insight body, a drawn note's first sentence.
+    shown = reader.blocks(output, memos, notes=notes)
     edition = editions.of(kind) if kind else None
     letter = {"edition": None if edition is None else {"label": edition.label, "theme": edition.focus}, "blocks": shown}
     text = json.dumps(letter, ensure_ascii=False)

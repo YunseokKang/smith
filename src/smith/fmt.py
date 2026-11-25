@@ -20,6 +20,13 @@ def percent(rate: Decimal | None, places: int = 2) -> str:
     return "미상" if rate is None else f"{rate * 100:.{places}f}%"
 
 
+def first_sentence(text: str) -> str:
+    """The first sentence of a prose field: all a report card row shows of it (user review 2026-10-18), and so all the
+    first reader reads of it (smith.reader)."""
+    end = text.find(". ")  # Decimal points (3.61%) are never followed by a space.
+    return text if end < 0 else text[:end + 1]
+
+
 # The particle after a word depends on whether its last syllable closes with a consonant: (after a consonant, after a
 # vowel). 로 also follows ㄹ (서울로, 1로). The letters of 2026-11 read "삼성전자은" and "150만 원로" from fixed particles.
 _PARTICLES = {"은는": ("은", "는"), "이가": ("이", "가"), "을를": ("을", "를"), "과와": ("과", "와"), "로": ("으로", "로")}

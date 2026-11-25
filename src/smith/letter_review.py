@@ -96,7 +96,7 @@ WEEKDAY_NAMES = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturd
 KINDS = {"quality": "정보 품질", "readability": "가독성", "stale": "낡은 정보", "repetition": "반복"}
 SIZES = {"small": "작은 수정", "medium": "중간 수정", "large": "큰 수정"}
 PROBLEMS = {"jargon": "풀이 없는 용어", "unclear_action": "할 일이 불분명", "vague": "크기 없는 표현", "missing_meaning": "의미 빠진 숫자",
-            "hard_to_follow": "따라가기 어려운 문장", "contradiction": "서로 다른 말", "tone": "어조", "unnatural": "어색한 한국어",
+            "missing_context": "빠진 맥락", "hard_to_follow": "따라가기 어려운 문장", "contradiction": "서로 다른 말", "tone": "어조", "unnatural": "어색한 한국어",
             "monotone": "단조로운 어미", "needs_list": "목록이 필요한 문단", "meta_remark": "흐름을 끊는 말"}
 PERSONA = {"fit": ("역할 설정 적합", "good"), "partly": ("역할 설정 일부만 맞음", "warn"), "misfit": ("역할 설정 안 맞음", "bad")}
 # The model calls behind the finance letters that the context reader judges in rotation: (use case in advice_runs,

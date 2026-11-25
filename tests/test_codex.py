@@ -117,6 +117,18 @@ class ReaderTests(unittest.TestCase):
         self.assertEqual([b["path"] for b in shown], ["situation", "holdings[0]"])
         self.assertEqual(shown[1]["text"], "넓게 나눠 담은 상품입니다.\n비중이 커지면 다시 봅니다.")
 
+    def test_blocks_are_what_the_mail_shows(self):
+        # The letter of 2026-11-25: the reader read an insight's body, which the mail never shows, and passed an
+        # implication that leaned on it; the sentence a rewrite added to a note was cut from the card.
+        output = dict(self.OUTPUT, proposal_notes=[{"key": "k", "context": "기한이 줄었습니다. 놓치면 세금이 늡니다.", "refs": []}],
+                      insights=[{"title": "제목", "body": "숨은 본문입니다.", "implication": "보이는 뜻입니다.", "refs": []}])
+        texts = {b["path"]: b["text"] for b in reader.blocks(output)}
+        self.assertEqual((texts["insights[0]"], texts["proposal_notes[0]"]), ("제목\n보이는 뜻입니다.", "기한이 줄었습니다."))
+        for drawn, paths in ((frozenset(), set()), ({"k"}, {"proposal_notes[0]"})):   # A brief or folded card: none.
+            with self.subTest(drawn=drawn):
+                found = {b["path"] for b in reader.blocks(output, notes=drawn)}
+                self.assertEqual(found, {"situation", "portfolio", "holdings[0]", "insights[0]"} | paths)
+
     def test_claude_reads_when_codex_fails_fast_and_time_remains(self):
         letter = {"edition": None, "blocks": reader.blocks(self.OUTPUT)}
         answer = {"notes": [{"path": "situation", "quote": "듀레이션", "problem": "jargon", "why": "w", "suggestion": "s"}],
