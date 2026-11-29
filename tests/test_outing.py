@@ -95,6 +95,23 @@ class TasteTest(unittest.TestCase):
             with self.subTest(unseen=unseen):
                 self.assertEqual(outing.taste_from_memory([memory.Fact("taste", unseen, None, "메일")]).weights, {})
 
+    def test_science_talks_and_documentaries_are_a_subject_and_only_coarse_labels_leave(self) -> None:
+        import tempfile
+        from pathlib import Path
+        liked = "콘텐츠 취향: 두 과학자의 책과 강연, 그들이 나오는 교양 프로그램(다큐멘터리 등)을 좋아한다"
+        self.assertEqual(outing.taste_from_memory([memory.Fact("preference", liked, None, "대화")]).liked(), ["science"])
+        # "물리치료" is a treatment, not physics.
+        self.assertEqual(outing.taste_from_memory([memory.Fact("taste", "물리치료가 좋았어", None, "메일")]).liked(), [])
+        self.assertEqual(outing.event_tags(event("김박사의 우주 특강", category="교육/체험")), ("craft", "science"))
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = memory.directory(Path(tmp) / "smith.db")
+            folder.mkdir(parents=True)
+            (folder / "preference.md").write_text(f"- 2026-11-29 · 대화 · {liked}\n", encoding="utf-8")
+            self.assertEqual(outing.liked_labels(Path(tmp) / "smith.db"), ["과학·교양(강연·다큐)"])
+            (folder / "taste.md").write_bytes("- 취향 ".encode("cp949"))   # not UTF-8: no hint, no failure
+            self.assertEqual(outing.liked_labels(Path(tmp) / "smith.db"), [])
+        self.assertEqual(outing.liked_labels(Path(tmp) / "gone.db"), [])
+
     def test_a_dislike_is_never_a_liking(self) -> None:
         def taste(text: str) -> outing.Taste:
             return outing.taste_from_memory([memory.Fact("preference", text, None, "메일")])

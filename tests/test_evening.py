@@ -283,6 +283,19 @@ NETFLIX_BLOCKED = ('<div data-uia="locally-unavailable">이런! 현재 거주하
 
 
 class NetflixPickTests(unittest.TestCase):
+    def test_the_call_carries_the_liked_subjects_as_labels_only(self):
+        sent = []
+
+        def run(prompt, **options):
+            sent.append(json.loads(prompt))
+            return {"items": [], "gaps": []}, None
+        from unittest import mock
+        with mock.patch.object(netflix_picks.headless, "run", run):
+            netflix_picks.research_picks(today=date(2026, 11, 29), avoid=[], secrets=[], executable=Path("claude.exe"),
+                                         fetcher=lambda url: {}, likes=["인문·책", "과학·교양(강연·다큐)"])
+        self.assertEqual(sent[0]["household_likes"], ["인문·책", "과학·교양(강연·다큐)"])
+        self.assertIn("household_likes", netflix_picks.SYSTEM_PROMPT)
+
     def test_select_needs_a_netflix_title_and_a_listed_source(self):
         raw = [pick(),
                pick(title="다른 제목", url="https://www.netflix.com/kr/title/70143836"),        # Same Netflix id.

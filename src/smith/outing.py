@@ -52,6 +52,10 @@ TAGS: dict[str, tuple[str, tuple[str, ...]]] = {
                             "루미나리에", "빛축제", "라이트쇼", "프로젝션")),
     "history": ("역사·문화유산", ("역사", "박물관", "고궁", "궁궐", "유적", "문화유산", "국가유산", "전통", "한옥", "왕릉")),
     "books": ("인문·책", ("인문", "철학", "고전", "독서", "서점", "도서관", "문학", "북토크", "낭독", "에세이")),
+    # Talks and programmes that explain science and ideas to the public (client 2026-11-29: the books, talks and TV
+    # appearances of popular-science lecturers, EBS documentaries, 교양 shows). "물리학", not "물리": 물리치료.
+    "science": ("과학·교양(강연·다큐)", ("과학", "강연", "특강", "강좌", "렉처", "교양", "천문", "우주", "물리학", "뇌과학",
+                                     "다큐")),
     "music": ("음악 공연", ("클래식", "음악회", "콘서트", "오케스트라", "국악", "재즈", "리사이틀", "독주회", "독창회", "실내악")),
     "stage": ("무대 공연", ("뮤지컬", "연극", "오페라", "무용", "발레")),
     "nature": ("자연·산책", ("산책", "공원", "숲", "정원", "수목원", "자연", "호수", "단풍", "둘레길", "트레킹", "경관")),
@@ -188,6 +192,18 @@ def taste_from_memory(facts: list[memory.Fact]) -> Taste:
                     side.setdefault(tag, fact.text[:80])
     weights = {t: LIKED for t in liked if t not in disliked} | {t: DISLIKED for t in disliked if t not in liked}
     return Taste(weights, {t: (liked.get(t) or disliked[t]) for t in weights})
+
+
+def liked_labels(db: Path) -> list[str]:
+    """The labels of the subjects the client's own words like (`taste_from_memory` over the taste and preference
+    lines), most liked first: coarse words such as "인문·책" that say nothing of the sentences behind them, for a call
+    that may carry no memory text (the Netflix picks). [] when the memory cannot be read or decoded: the hint is
+    optional and must never stop the mail that asked for it (Codex review 2026-11-29)."""
+    try:
+        facts = memory.load(memory.directory(db), private=("taste",))
+    except (OSError, UnicodeError):
+        return []
+    return [TAGS[tag][0] for tag in taste_from_memory(facts).liked()]
 
 
 def event_tags(event: Event) -> tuple[str, ...]:

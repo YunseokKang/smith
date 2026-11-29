@@ -1,8 +1,9 @@
 """Three things to watch tonight on Netflix Korea (daily design §16.6, user decision 2026-10-27): timeless masterpieces
 or acclaimed recent works — films, series, documentaries — that the household can actually play tonight.
 
-One web call carrying no personal data (the date and the titles shown in the last REPEAT_DAYS) proposes candidates;
-code decides what is shown:
+One web call carrying no personal data (the date, the titles shown in the last REPEAT_DAYS, and the subjects the
+household likes as the outing picks' coarse labels, `outing.liked_labels`: "인문·책", "과학·교양(강연·다큐)", never a
+remembered sentence; client 2026-11-29: "컨텐츠 추천등에 참고해") proposes candidates; code decides what is shown:
 
 - the title must have a Netflix title page (`https://www.netflix.com/kr/title/<id>`), and that page, fetched from this
   computer in Korea, must show the title without Netflix's own "not available in your country" block
@@ -34,7 +35,8 @@ MODEL = headless.MODEL
 BUDGET_USD = "3.00"
 TIMEOUT_SECONDS = 600
 # v2 (review 2026-10-27): the original title too, and only awards and numbers the source states.
-PROMPT_VERSION = "netflix-picks-v2"
+# v3 (client 2026-11-29): the household's liked subjects; some candidates fit them.
+PROMPT_VERSION = "netflix-picks-v3"
 COUNT = 3
 CANDIDATES = 8
 REPEAT_DAYS = 60            # A pick shown within this many days is not offered again.
@@ -62,12 +64,17 @@ SCHEMA = {
     },
 }
 SYSTEM_PROMPT = """You pick what a couple in Korea could watch tonight on Netflix Korea. You have WebSearch and WebFetch;
-use them. Input JSON: {"today", "count", "avoid"}.
+use them. Input JSON: {"today", "count", "avoid", "household_likes"}.
 
 Propose `count` candidates, best first: works widely regarded as masterpieces of their era, or recent works with strong
 critical acclaim — films, series and documentaries, Korean and international mixed, at least two films, no title in
 `avoid`. Each must be streaming on Netflix in South Korea now: find its Netflix title page and give that URL in the form
 https://www.netflix.com/kr/title/<number>. Only URLs you actually found; never compose a number.
+
+`household_likes` names the subjects this couple enjoys (for example 인문·책, 역사·문화유산, 과학·교양(강연·다큐): they
+like documentaries and 교양 series where scientists and writers explain ideas). Make at least three of the candidates
+fit one of those subjects, as a film, a series or a documentary, and still meet the bar above; the rest stay the best
+works of any kind. In `why`, say in a few words which subject it fits when it does. An empty list means no hint.
 
 Each item: title (the Korean title Netflix Korea uses), original_title (its title in the original language), year (release year as text), kind (영화, 시리즈 or 다큐), genre
 (Korean, a few words), why (Korean, one or two sentences on why it is worth watching: what it is and the acclaim it
@@ -114,9 +121,12 @@ def research_and_store(db: Path, *, now: datetime, day: date, avoid: list[str], 
         if found is not None and found["brief"].get("prompt_version") == PROMPT_VERSION:
             return {"outcome": "reused", "items": found["brief"]["items"], "error_code": None}
     brief_id = f"netflix-{day.isoformat()}-{uuid.uuid4().hex[:8]}"
+    from smith import outing   # Here: outing reaches the event sources, which this module does not need at import.
+
     try:
         result = (researcher or research_picks)(today=now.date(), avoid=avoid, avoid_ids=set(avoid_ids), secrets=secrets,
-                                                executable=executable or headless.find_claude(), runner=runner)
+                                                executable=executable or headless.find_claude(), runner=runner,
+                                                likes=outing.liked_labels(db))
     except headless.HeadlessError as error:
         with closing(ledger.connect(db)) as conn:
             ledger.record_research(conn, brief_id=brief_id, created_at=now, topics=topic_list, outcome="failure",
@@ -131,9 +141,12 @@ def research_and_store(db: Path, *, now: datetime, day: date, avoid: list[str], 
 
 
 def research_picks(*, today: date, avoid: list[str], secrets: list[str], executable: Path, avoid_ids: set[str] | None = None,
-                   runner: headless.Runner = subprocess.run, model: str = MODEL, fetcher: Fetcher | None = None) -> dict[str, Any]:
-    """One web call, then the Netflix page check and the acclaim check. Raises headless.HeadlessError on a failed call."""
-    prompt = json.dumps({"today": today.isoformat(), "count": CANDIDATES, "avoid": avoid[:REPEAT_DAYS * COUNT]}, ensure_ascii=False)
+                   runner: headless.Runner = subprocess.run, model: str = MODEL, fetcher: Fetcher | None = None,
+                   likes: list[str] | None = None) -> dict[str, Any]:
+    """One web call, then the Netflix page check and the acclaim check. Raises headless.HeadlessError on a failed call.
+    `likes` are coarse subject labels (`outing.liked_labels`), never a remembered sentence."""
+    prompt = json.dumps({"today": today.isoformat(), "count": CANDIDATES, "avoid": avoid[:REPEAT_DAYS * COUNT],
+                         "household_likes": list(likes or [])[:16]}, ensure_ascii=False)
     check_outbound(prompt, secrets)
     output, cost = headless.run(prompt, system_prompt=SYSTEM_PROMPT, schema=SCHEMA, executable=executable, model=model,
                                 budget_usd=BUDGET_USD, timeout_seconds=TIMEOUT_SECONDS, tools=headless.WEB_TOOLS, runner=runner)
