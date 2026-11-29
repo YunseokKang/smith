@@ -35,15 +35,15 @@ MODEL = headless.MODEL
 BUDGET_USD = "3.00"
 TIMEOUT_SECONDS = 600
 # v2 (review 2026-10-27): the original title too, and only awards and numbers the source states.
-# v3 (client 2026-11-29): the household's liked subjects; some candidates fit them.
-PROMPT_VERSION = "netflix-picks-v3"
+# v3 (client 2026-11-29): the household's liked subjects; some candidates fit them. v4: variety shows (예능) too.
+PROMPT_VERSION = "netflix-picks-v4"
 COUNT = 3
 CANDIDATES = 8
 REPEAT_DAYS = 60            # A pick shown within this many days is not offered again.
 REUSE_WITHIN = timedelta(hours=6)
 PAGE_BYTES = 4_000_000
 MAX_WHY = 160
-KINDS = ("영화", "시리즈", "다큐")
+KINDS = ("영화", "시리즈", "다큐", "예능")
 NETFLIX_URL = re.compile(r"^https://www\.netflix\.com/(?:[a-z]{2}(?:-[a-z]{2})?/)?title/(\d{5,10})/?$")
 # Where acclaim may be cited from: the news and lifestyle outlets of the talk item, plus film references and awards.
 ACCLAIM_HOSTS = talk.HOSTS + ("imdb.com", "rottentomatoes.com", "metacritic.com", "wikipedia.org", "bfi.org.uk",
@@ -67,16 +67,18 @@ SYSTEM_PROMPT = """You pick what a couple in Korea could watch tonight on Netfli
 use them. Input JSON: {"today", "count", "avoid", "household_likes"}.
 
 Propose `count` candidates, best first: works widely regarded as masterpieces of their era, or recent works with strong
-critical acclaim — films, series and documentaries, Korean and international mixed, at least two films, no title in
+critical acclaim — films, series, documentaries and variety shows (예능), Korean and international mixed, at least two
+films, no title in
 `avoid`. Each must be streaming on Netflix in South Korea now: find its Netflix title page and give that URL in the form
 https://www.netflix.com/kr/title/<number>. Only URLs you actually found; never compose a number.
 
 `household_likes` names the subjects this couple enjoys (for example 인문·책, 역사·문화유산, 과학·교양(강연·다큐): they
-like documentaries and 교양 series where scientists and writers explain ideas). Make at least three of the candidates
-fit one of those subjects, as a film, a series or a documentary, and still meet the bar above; the rest stay the best
-works of any kind. In `why`, say in a few words which subject it fits when it does. An empty list means no hint.
+like documentaries and 교양 series where scientists and writers explain ideas; 예능: Korean variety and reality shows).
+Make at least three of the candidates fit one of those subjects, as a film, a series, a documentary or a variety show,
+and still meet the bar above (a variety show counts when it is widely acclaimed or won major awards such as 백상예술대상);
+the rest stay the best works of any kind. In `why`, say in a few words which subject it fits when it does. An empty list means no hint.
 
-Each item: title (the Korean title Netflix Korea uses), original_title (its title in the original language), year (release year as text), kind (영화, 시리즈 or 다큐), genre
+Each item: title (the Korean title Netflix Korea uses), original_title (its title in the original language), year (release year as text), kind (영화, 시리즈, 다큐 or 예능), genre
 (Korean, a few words), why (Korean, one or two sentences on why it is worth watching: what it is and the acclaim it
 earned; only awards and numbers that the source page itself states), source_url (an https page on an established outlet, a film reference
 such as IMDb, Rotten Tomatoes, Metacritic or Wikipedia, or an awards body, that supports the acclaim), source_title,

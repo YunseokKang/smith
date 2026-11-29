@@ -56,6 +56,9 @@ TAGS: dict[str, tuple[str, tuple[str, ...]]] = {
     # appearances of popular-science lecturers, EBS documentaries, 교양 shows). "물리학", not "물리": 물리치료.
     "science": ("과학·교양(강연·다큐)", ("과학", "강연", "특강", "강좌", "렉처", "교양", "천문", "우주", "물리학", "뇌과학",
                                      "다큐")),
+    # Variety and reality shows (client 2026-11-29: "넷플에 예능도 다큐도 있으니"); for an outing, a show taped before
+    # an audience.
+    "variety": ("예능", ("예능", "리얼리티", "버라이어티", "토크쇼", "공개방송")),
     "music": ("음악 공연", ("클래식", "음악회", "콘서트", "오케스트라", "국악", "재즈", "리사이틀", "독주회", "독창회", "실내악")),
     "stage": ("무대 공연", ("뮤지컬", "연극", "오페라", "무용", "발레")),
     "nature": ("자연·산책", ("산책", "공원", "숲", "정원", "수목원", "자연", "호수", "단풍", "둘레길", "트레킹", "경관")),

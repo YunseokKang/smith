@@ -103,6 +103,9 @@ class TasteTest(unittest.TestCase):
         # "물리치료" is a treatment, not physics.
         self.assertEqual(outing.taste_from_memory([memory.Fact("taste", "물리치료가 좋았어", None, "메일")]).liked(), [])
         self.assertEqual(outing.event_tags(event("김박사의 우주 특강", category="교육/체험")), ("craft", "science"))
+        shows = "어느 PD의 강연과 예능 프로그램을 좋아한다"
+        self.assertEqual(set(outing.taste_from_memory([memory.Fact("preference", shows, None, "대화")]).liked()),
+                         {"science", "variety"})
         with tempfile.TemporaryDirectory() as tmp:
             folder = memory.directory(Path(tmp) / "smith.db")
             folder.mkdir(parents=True)

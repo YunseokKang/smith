@@ -295,6 +295,8 @@ class NetflixPickTests(unittest.TestCase):
                                          fetcher=lambda url: {}, likes=["인문·책", "과학·교양(강연·다큐)"])
         self.assertEqual(sent[0]["household_likes"], ["인문·책", "과학·교양(강연·다큐)"])
         self.assertIn("household_likes", netflix_picks.SYSTEM_PROMPT)
+        show = {**pick(), "kind": "예능"}
+        self.assertEqual(netflix_picks.select([show], avoid=[], avoid_ids=set())[0][0]["kind"], "예능")   # not turned into 영화
 
     def test_select_needs_a_netflix_title_and_a_listed_source(self):
         raw = [pick(),
