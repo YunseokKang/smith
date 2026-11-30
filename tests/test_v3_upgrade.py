@@ -13,8 +13,8 @@ from datetime import date, datetime, timezone
 from decimal import Decimal
 from pathlib import Path
 
-from smith import (editions, evidence, ledger, narrative, nhis, payload, pension, proposals, report_data, report_html,
-                   research, tax)
+from smith import (editions, evidence, ledger, letter_review, narrative, nhis, payload, pension, proposals, report_data,
+                   report_html, research, tax)
 from smith.config import load_config
 from smith.fmt import short_won
 from smith.importer import parse_import
@@ -460,12 +460,18 @@ class LayoutTests(Upgrade):
                 self.assertTrue(0 < len(p.headline) <= 32 and not p.headline.endswith("."), p.headline)
         self.assertNotIn("판정 사유는 맨 아래", page)
         # The composition bar under the judgement: the balance sheet by kind, property split by owner. The
-        # legend items are divided by a bar so they never run together, even as plain text.
+        # legend items never run together, even without styles: with the owners' split each is a line of its own
+        # (BUG-2026-012: held on one line together they were wider than a phone), otherwise a bar divides them.
         self.assertIn("자산의 구성", page)
         self.assertIn("부동산", page)
         self.assertIn("본인 15.0억 원 · 배우자 11.0억 원", page)
-        legend = re.sub(r"<[^>]+>", "", page.split("자산의 구성")[1].split("순자산")[0])
-        self.assertRegex(legend, r"● \S+ \d+%.*\s\|\s+●")
+        legend = [line for line in letter_review.letter_lines(page.split("자산의 구성")[1].split("순자산")[0]) if "●" in line]
+        self.assertGreater(len(legend), 1)
+        for line in legend:
+            self.assertRegex(line, r"^● \S+ \d+%( \(.+\))?$")
+        self.assertIn("● 부동산 91% (본인 15.0억 원 · 배우자 11.0억 원)", legend)
+        plain = report_html._stacked([("에이", Decimal(39), ""), ("비", Decimal(24), "")])
+        self.assertRegex(re.sub(r"<[^>]+>", "", plain), r"● 에이 \d+%\s\|\s+● 비")
         # Body ink is near-black; the grey inks of the design reference are gone.
         self.assertIn("#111111", page)
         for grey in ("#5b616e", "#7c828a", "#a8acb3"):

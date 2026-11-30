@@ -107,7 +107,7 @@ def _card(title: str, lead: str, inner: str, *, accent: bool = False) -> str:
 
 def _pill(text: str, color: str) -> str:
     return (f'<span style="display:inline-block;border:1px solid {color};color:{color};font-size:12px;font-weight:700;'
-            f'border-radius:100px;padding:2px 9px;white-space:nowrap">{escape(text)}</span>')
+            f'border-radius:100px;padding:2px 9px">{escape(text)}</span>')
 
 
 def _trend_pill(status: dict[str, Any]) -> str:

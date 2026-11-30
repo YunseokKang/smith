@@ -101,7 +101,7 @@ def _card(title: str, lead: str, inner: str, *, accent: bool = False) -> str:
 def _pill(text: str, kind: str = "neutral") -> str:
     background, ink = PILLS[kind]
     return (f'<span style="display:inline-block;background:{background};color:{ink};font-size:12px;font-weight:700;'
-            f'border-radius:100px;padding:3px 10px;white-space:nowrap">{escape(text)}</span>')
+            f'border-radius:100px;padding:3px 10px">{escape(text)}</span>')
 
 
 LIGHT_HEIGHT = 60   # px of content in every light (name 16 + label 22 + detail 16 + gaps), so all panels match.

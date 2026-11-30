@@ -8,6 +8,7 @@ import unittest.mock
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from html.parser import HTMLParser
 from pathlib import Path
 
 from smith import editions, fmt, korean, ledger, narrative, report_html, research
@@ -38,6 +39,32 @@ RECORDS = [
     stock("TINYA", 10, 100_000),       # 1M, 1%
     stock("TINYB", 10, 100_000),       # 1M, 1%
 ]
+
+
+class HeldOnOneLine(HTMLParser):
+    """The visible text of every outermost element a letter styles white-space:nowrap."""
+    VOID = {"br", "img", "meta", "wbr", "hr", "input", "link", "col"}
+
+    def __init__(self):
+        super().__init__()
+        self.open, self.runs = [], []
+
+    def handle_starttag(self, tag, attrs):
+        if tag not in self.VOID:
+            style = (dict(attrs).get("style") or "").replace(" ", "")
+            self.open.append(("white-space:nowrap" in style, "display:none" in style, []))
+
+    def handle_endtag(self, tag):
+        if tag not in self.VOID and self.open:
+            nowrap, _, text = self.open.pop()
+            if nowrap and not any(n for n, _, _ in self.open):
+                self.runs.append("".join(text).strip())
+
+    def handle_data(self, data):
+        if not any(hidden for _, hidden, _ in self.open):
+            outer = next((text for nowrap, _, text in self.open if nowrap), None)
+            if outer is not None:
+                outer.append(data)
 
 
 def proposal(key, priority, shown):
@@ -300,6 +327,21 @@ class LayoutTests(unittest.TestCase):
         self.assertNotIn("<th", cards)
         for text in ("50세 은퇴", "준비율 60%", "15년(65세까지)", "기간 연금 끝난 뒤 세후 월", "200만 원(80세~)", "5.0억 원"):
             self.assertIn(text, cards, text)
+
+    def test_nothing_held_on_one_line_is_longer_than_a_phone_line_at_a_large_font_size(self):
+        # Android's font size setting scales every font in Gmail (BUG-2026-012): at 1.5x on a 320px screen a line
+        # holds about 14 characters, and a longer no-wrap run widened the whole letter past the screen. The owners'
+        # split in the overview's hero legend was one.
+        legend = report_html._stacked([("부동산", Decimal("2000000000"), "본인 12.3억 원 · 배우자 7.7억 원"),
+                                       ("연금·보험", Decimal("100000000"), "본인 1,234만 원 · 배우자 8,766만 원")], on_dark=True)
+        pages = {kind: report_html.render(data)[1] for kind, data in self.built.items()} | {"legend": legend}
+        for kind, page in pages.items():
+            with self.subTest(kind=kind):
+                held = HeldOnOneLine()
+                held.feed(page)
+                longest = max(held.runs, key=len, default="")
+                self.assertLessEqual(len(longest), 14, longest)
+        self.assertIn("(본인 1,234만 원 · 배우자 8,766만 원)", legend)
 
 
     def test_a_holdings_share_reads_the_same_wherever_it_is_printed_and_names_whose_holdings_it_is_of(self):

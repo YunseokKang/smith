@@ -1315,7 +1315,8 @@ def _diverging(rows: list[tuple[str, Decimal]], *, value_text: Any = None) -> st
         right = (f'<div style="background:{UP};height:12px;width:{width}%;border-radius:0 100px 100px 0"></div>'
                  if value > 0 else "")
         arrow = "▲" if value > 0 else "▼" if value < 0 else "–"
-        cells.append(f'<tr><td style="width:160px;font-size:13px;color:{BODY};padding:4px 8px 4px 0;white-space:nowrap">{escape(label)}</td>'
+        # The label wraps at its spaces: held whole beside the value it widened a small phone at a large font (BUG-2026-012).
+        cells.append(f'<tr><td style="width:160px;font-size:13px;color:{BODY};padding:4px 8px 4px 0">{escape(label)}</td>'
                      f'<td style="width:33%;border-right:1px solid {HAIRLINE}">{left}</td><td style="width:33%">{right}</td>'
                      f'<td style="width:100px;text-align:right;font-family:{MONO};font-size:12px;color:{INK};padding-left:8px;'
                      f'white-space:nowrap">{value_text(value) if value_text else f"{arrow} {_signed_short(value)}"}</td></tr>')
@@ -1323,12 +1324,15 @@ def _diverging(rows: list[tuple[str, Decimal]], *, value_text: Any = None) -> st
 
 
 def _table(headers: list[str], rows: list[list[str | tuple[str, str]]]) -> str:
-    """The table twin every chart carries; values are exact. A (text, url) cell becomes a source link."""
+    """The table twin every chart carries; values are exact. A (text, url) cell becomes a source link. Only an amount
+    or a short word is held on one line: four labels of up to ten characters held so ("실거주 주택(본인)") made a row
+    wider than a phone at a larger font size (BUG-2026-012); a longer label wraps at its spaces."""
     head = "".join(f'<th style="text-align:left;font-size:12px;font-weight:600;color:{MUTED};padding:6px;'
                    f'border-bottom:1px solid {HAIRLINE}">{escape(h)}</th>' for h in headers)
     body = "".join("<tr>" + "".join(f'<td style="font-size:13px;padding:6px 5px;color:{BODY};border-bottom:1px solid {STRONG};'
                                     f'{"font-family:" + MONO + ";" if _numeric(c) else ""}'
-                                    f'{"white-space:nowrap" if len(_text_of(c)) <= 10 else ""}">{_cell(c)}</td>'
+                                    f'{"white-space:nowrap" if len(_text_of(c)) <= (10 if _numeric(c) else 6) else ""}">'
+                                    f'{_cell(c)}</td>'
                                     for c in row) + "</tr>" for row in rows)
     return (f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-top:10px">'
             f'<tr>{head}</tr>{body}</table>')
@@ -1517,13 +1521,19 @@ def _stacked(segments: list[tuple[str, Decimal | None, str]], *, on_dark: bool =
     # The legend sits on its own line under the bar: a coloured dot, the label and the share, 12px apart and
     # divided by a bar character, so the items never run together even where styles are stripped or the text
     # is copied (user review 2026-10-18: "삼성전자 39%VOO 24%").
-    divider = f' <span style="color:{ink};margin-right:12px">|</span> '
+    # No item is held on one line by force (BUG-2026-012): a no-wrap item wider than a phone, such as the overview's
+    # "● 연금·보험 3% (본인 1,234만 원 · 배우자 5,678만 원)" at Android's larger font sizes, widened the whole letter past
+    # the screen. An inline-block item still moves to the next line whole when it fits there. Items with a note
+    # (the owners' split) are too long to share a line, so each takes its own and the divider is left out.
+    noted = any(note for _, _, note in rows)
+    tag, display = ("div", "") if noted else ("span", "display:inline-block;")
+    divider = "" if noted else f' <span style="color:{ink};margin-right:12px">|</span> '
     items = []
     for i, (label, value, note) in enumerate(rows):
         dot = f'<span style="color:{palette[i % len(palette)]}">●</span> '
         extra = f' <span style="font-family:{MONO}">({escape(note)})</span>' if note else ""
-        items.append(f'<span style="display:inline-block;white-space:nowrap;margin:6px 12px 0 0;font-size:12px;color:{ink}">'
-                     f'{dot}{escape(label)} <span style="font-family:{MONO}">{_pct(value / total, places)}</span>{extra}</span>')
+        items.append(f'<{tag} style="{display}margin:6px 12px 0 0;font-size:12px;color:{ink}">{dot}{escape(label)} '
+                     f'<span style="font-family:{MONO}">{_pct(value / total, places)}</span>{extra}</{tag}>')
     return bar + f'<div style="line-height:1.8">{divider.join(items)}</div>'
 
 
@@ -1544,7 +1554,7 @@ def _gauge(label: str, ratio: Decimal | None, text: str) -> str:
 def _pill(text: str, kind: str = "neutral") -> str:
     background, color, weight = PILLS[kind]
     return (f'<span style="display:inline-block;background:{background};color:{color};font-size:12px;font-weight:{weight};'
-            f'border-radius:100px;padding:3px 10px;white-space:nowrap">{escape(text)}</span>')
+            f'border-radius:100px;padding:3px 10px">{escape(text)}</span>')
 
 
 class Raw(str):
@@ -1562,12 +1572,23 @@ def _tile_grid(tiles: list[tuple[Any, ...]]) -> str:
                 f'background:{DARK_RAISED}">'
                 f'<div style="font-size:12px;font-weight:600;color:{ON_DARK_SOFT}">{escape(title)}</div>'
                 f'<div style="font-family:{MONO};font-weight:500;font-size:22px;color:{color};margin:8px 0 2px">'
-                f'{escape(value)}</div>'
+                f'{_unit_break(value)}</div>'
                 f'<div style="font-size:13px;color:{ON_DARK_SOFT}">{escape(sub)}</div></div></td>')
     # Two by two so the tiles stay readable on a phone.
     grid = "".join(f"<tr>{tile(*a)}{tile(*b)}</tr>" for a, b in (tiles[:2], tiles[2:]))
     return (f'<tr><td style="padding-top:18px"><table role="presentation" width="100%" cellpadding="0" '
             f'cellspacing="0">{grid}</table></td></tr>')
+
+
+def _unit_break(value: str) -> str:
+    """A tile amount as its number and its Korean unit, two pieces a narrow tile may set on two lines ("+6,000" over
+    "만 원"). The body's keep-all holds "+6,000만" whole, which at a larger phone font size made two tiles wider than
+    the screen (BUG-2026-012). The text is unchanged: nothing is inserted between the pieces. Only an amount in 만 or
+    억 is split; a date ("11월 26일") or a word is left whole."""
+    found = re.fullmatch(r"([^가-힣]*\d)((?:만|억|조) 원)", value)
+    if not found:
+        return escape(value)
+    return "".join(f'<span style="display:inline-block">{escape(part)}</span>' for part in found.groups())
 
 
 CARDS = editions.CARDS
@@ -2716,7 +2737,7 @@ def _peer_chart(peers: dict[str, Any] | None) -> str:
         over = [peer for peer in area["peers"] if peer["reaches"]]
         peak = max(area["card_average"], *(peer["amount"] for peer in area["peers"]))
         tag = (f' <span style="display:inline-block;background:{PILLS["warn"][0]};color:{warm_text};font-size:12px;font-weight:700;'
-               f'border-radius:100px;padding:2px 9px;white-space:nowrap">{escape(over[0]["short"])} 평균의 {over[0]["card_average_pct"]}%</span>'
+               f'border-radius:100px;padding:2px 9px">{escape(over[0]["short"])} 평균의 {over[0]["card_average_pct"]}%</span>'
                if over else "")
         rows = bar("내 카드", area["card_average"], peak, warm if over else ACCENT, strong=True)
         rows += "".join(bar(peer["short"], peer["amount"], peak, MUTED_BAR) for peer in area["peers"])
@@ -2887,12 +2908,15 @@ def _holding_rows(positions: list[dict[str, Any]], opinions: dict[str, Any]) -> 
     rows = "".join(
         f'<tr><td style="padding:7px 8px 7px 0;border-bottom:1px solid {STRONG}">'
         f'<span style="font-size:14px;line-height:1.5;color:{INK}">{escape(_named(p))}</span> '
-        f'<span style="display:inline-block;white-space:nowrap;font-family:{MONO};font-size:12px;color:{MUTED}">'
+        f'<span style="display:inline-block;font-family:{MONO};font-size:12px;color:{MUTED}">'
         f'{escape(_short(p["value"]))} · {escape(_pct(p["share"]))}</span></td>'
-        f'<td style="text-align:right;white-space:nowrap;vertical-align:middle;font-size:13px;padding:7px 0;'
-        f'border-bottom:1px solid {STRONG}">{_return_cell(p["return_on_cost"])} {opinion(p)}</td></tr>' for p in positions)
+        # The return and the opinion are kept whole each but may stack: held on one line together they widened the
+        # letter past a small phone at a larger font size (BUG-2026-012).
+        f'<td style="text-align:right;vertical-align:middle;font-size:13px;padding:7px 0;border-bottom:1px solid {STRONG}">'
+        f'<span style="white-space:nowrap">{_return_cell(p["return_on_cost"])}</span> '
+        f'<span style="display:inline-block">{opinion(p)}</span></td></tr>' for p in positions)
     head = (f'<tr><td style="font-size:12px;font-weight:600;color:{MUTED};padding:6px 0;border-bottom:1px solid {HAIRLINE}">'
-            f'종목 · 평가액 · 비중</td><td style="text-align:right;white-space:nowrap;font-size:12px;font-weight:600;color:{MUTED};'
+            f'종목 · 평가액 · 비중</td><td style="text-align:right;font-size:12px;font-weight:600;color:{MUTED};'
             f'padding:6px 0;border-bottom:1px solid {HAIRLINE}">수익률 · 의견</td></tr>')
     return f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-top:10px">{head}{rows}</table>'
 
