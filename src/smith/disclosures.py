@@ -33,11 +33,12 @@ MAX_FILINGS = 12         # One note, a dozen lines at most.
 
 
 def held_companies(view: Any) -> dict[str, list[dict[str, Any]]]:
-    """The client's own KR listed holdings by issuer key (the first five digits of the code: common and preferred
-    shares of one company are one issuer)."""
+    """The client's own KR listed companies by issuer key (the first five digits of the code: common and preferred
+    shares of one company are one issuer). Index funds and other ETFs are left out: a fund is not a company in the
+    disclosure system, and looking one up logged "not found" at every check (review 2026-12-03)."""
     found: dict[str, list[dict[str, Any]]] = {}
     for p in holdings.review(view)["positions"]:
-        if not p["hermes"] and p["market"] == "KR" and dart._CODE.fullmatch(p["symbol"]):
+        if not p["hermes"] and p["market"] == "KR" and p["kind"] == "stock" and dart._CODE.fullmatch(p["symbol"]):
             found.setdefault(p["symbol"][:5], []).append(p)
     return found
 

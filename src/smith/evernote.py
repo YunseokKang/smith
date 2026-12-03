@@ -40,6 +40,9 @@ LIST_CALLS = 6                  # Calls one source's list may take (a 255-note n
 MAX_NOTES = 3000
 MAX_TEXT = 200_000
 RETRY_AFTER = timedelta(hours=1)
+# Signed out of Evernote: only the client can fix it, and each try opens Aside (review 2026-12-03: 17 tries a day for
+# 27 days). Four tries a day still pick the notes up within hours of a new sign-in.
+RETRY_SIGNED_OUT = timedelta(hours=6)
 LABEL = "evernote"
 SPACE_LABEL, NOTEBOOK_LABEL = "evernote-space", "evernote-notebook"
 _UI_LINES = {"헤더 링크 복사", "불러오는 중…", "불러오는 중...", "Copy header link"}
@@ -110,6 +113,13 @@ async function appReady() {
     await sleep(500);
   }
   return false;
+}
+// Why the app did not come up. Evernote refuses to load a new version while an older Evernote tab is open in the same
+// browser ("close all the other Evernote tabs"): only the client can close that tab (review 2026-12-03).
+async function notReady() {
+  if (!tab.url().startsWith(ARGS.url)) return 'not-signed-in';
+  const text = await tab.evaluate(() => (document.body.innerText || '').slice(0, 400)).catch(() => '');
+  return /close all the other Evernote tabs/i.test(text) ? 'other-tab-open' : 'app-not-ready';
 }
 async function go(hash) {
   await tab.evaluate(h => { location.hash = h; }, hash);
@@ -257,7 +267,7 @@ async function space(name) {
 }
 try {
   if (!(await appReady())) {
-    emit('error', { code: tab.url().startsWith(ARGS.url) ? 'app-not-ready' : 'not-signed-in' });
+    emit('error', { code: await notReady() });
   } else if (ARGS.kind === 'notebook') {
     await notebook(ARGS.name);
   } else {
@@ -283,7 +293,7 @@ async function editor() {
 }
 try {
   if (!(await appReady())) {
-    emit('error', { code: tab.url().startsWith(ARGS.url) ? 'app-not-ready' : 'not-signed-in' });
+    emit('error', { code: await notReady() });
   } else {
     const started = Date.now();
     let previous = null, previousBody = null;
@@ -628,7 +638,8 @@ def _replace(path: Path, payload: dict[str, Any]) -> None:
 
 
 def sync_due(folder: Path, *, now: datetime, local_now: datetime, at: time) -> bool:
-    """Once a local day, at or after `at`, unless another process is syncing now. A day whose run failed (Aside closed, Evernote signed out) is tried again every RETRY_AFTER."""
+    """Once a local day, at or after `at`, unless another process is syncing now. A day whose run failed is tried
+    again every RETRY_AFTER (Aside closed), or every RETRY_SIGNED_OUT when Evernote is signed out."""
     if running(folder):
         return False
     state = sync_state(folder)
@@ -641,4 +652,5 @@ def sync_due(folder: Path, *, now: datetime, local_now: datetime, at: time) -> b
         return False
     if last is None or last.astimezone(local_now.tzinfo).date() != local_now.date():
         return True
-    return state.get("last_outcome") == "error" and last <= now - RETRY_AFTER
+    wait = RETRY_SIGNED_OUT if state.get("error_code") == "not-signed-in" else RETRY_AFTER
+    return state.get("last_outcome") == "error" and last <= now - wait

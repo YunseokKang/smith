@@ -1,8 +1,9 @@
 """`smith doctor`: one read-only health check of everything the unattended runs depend on.
 
 Ledger file and schema, local config, stored credentials (presence only, never values), the Windows
-scheduled task, the last data syncs, research, report deliveries and e-mail answers, and recent errors in
-the run log. Nothing is sent, synced or written. Exit code 1 when anything needs fixing.
+scheduled task, the last data syncs, research, report deliveries and e-mail answers, the jobs the run log shows
+failing (the personal-source syncs keep no ledger row) and its recent errors. Nothing is sent, synced or written.
+Exit code 1 when anything needs fixing.
 """
 import argparse
 import json
@@ -15,7 +16,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from smith import ledger
+from smith import ledger, runlog
 
 TASK = r"Smith\ReportDue"
 STALE_SYNC = timedelta(days=7)
@@ -108,14 +109,41 @@ def _task(results: list, root: Path, name: str, label: str, *, required: bool) -
         return
     level, notes = "ok", [f"state {task.get('State')}", f"last run {task.get('Last') or 'never'} "
                                                           f"(result {task.get('Result')})", f"next {task.get('Next') or '-'}"]
-    if str(root).lower() not in str(task.get("Command", "")).lower():
+    code, warn = _code_note(str(task.get("Command", "")), root)
+    notes.append(code)
+    if warn:
         level = "warn"
-        notes.append("runs code from another folder")
     if task.get("Result") not in (0, 267009, 267011):  # 0x41301 running, 0x41303 not yet run.
         level = "warn"
     if task.get("State") == "Disabled":
         level = "fail"
     results.append((level, label, ", ".join(notes)))
+
+
+def _code_note(command: str, root: Path) -> tuple[str, bool]:
+    """(which code the task runs, whether that needs attention). The tasks should run the live checkout that
+    `scripts/deploy.ps1` keeps at a tested commit, not this working tree, where an edit is live once saved (TS-047)."""
+    at = command.lower().find("\\.venv\\scripts\\pythonw.exe")
+    if at < 0:
+        return "runs an unrecognized command", True
+    code_root = Path(command[:at].strip('"'))
+    if code_root.resolve() == root.resolve():
+        return "runs this working tree (an edit is live once saved: scripts/deploy.ps1)", True
+    live = _git(code_root, "rev-parse", "--short", "HEAD")
+    if live is None:
+        return f"runs code from {code_root} (not a git checkout?)", True
+    # The live checkout is a worktree of this repository, so it knows `main`.
+    behind = _git(code_root, "rev-list", "--count", "HEAD..main")
+    return f"runs {live} from {code_root}" + (f", {behind} commit(s) behind main" if behind not in (None, "0") else ""), False
+
+
+def _git(folder: Path, *arguments: str) -> str | None:
+    try:
+        out = subprocess.run(["git", "-C", str(folder), *arguments], capture_output=True, timeout=15,
+                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return out.stdout.decode("utf-8", errors="replace").strip() if out.returncode == 0 else None
 
 
 _TASK_QUERY = (
@@ -181,16 +209,20 @@ def _ledger_state(conn: sqlite3.Connection, config: dict[str, Any] | None, now: 
 
 
 def _log(db: Path, now: datetime, results: list) -> None:
-    path = db.parent / "report-runs.log"
+    path = runlog.path(db)
     try:
-        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()[-200:]
+        lines = runlog.read(path, now=now)
     except OSError:
         results.append(("warn", "run log", f"no log at {path} (the scheduler has not run yet?)"))
         return
-    since = (now - timedelta(days=3)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    errors = [line for line in lines if line[:20] >= since and ("crashed" in line or "failed" in line)]
+    # A job failing for days fails the check (and is mailed once, `ops_alert`); a shorter streak is a warning.
+    for failure in runlog.failing(lines, now=now):
+        results.append(("fail" if failure["alert"] else "warn", f"job:{failure['stream']}",
+                        f"failing since {_ago(now, failure['since'])} ({failure['count']} line(s)); latest: "
+                        f"{failure['message'][:100]}"))
+    errors = runlog.recent_errors(lines, now=now)
     results.append(("warn" if errors else "ok", "run log",
-                    f"{len(errors)} error line(s) in 3 days" + (f"; latest: {errors[-1][21:120]}" if errors else "")))
+                    f"{len(errors)} error line(s) in 3 days" + (f"; latest: {errors[-1][:100]}" if errors else "")))
 
 
 def _ago(now: datetime, moment: datetime | None) -> str:

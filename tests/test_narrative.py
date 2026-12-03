@@ -241,6 +241,10 @@ class NarrativeTests(unittest.TestCase):
         self.assertEqual(result["dropped"], [])
         self.assertIn("9.99", inputs[1]["rejected"][0]["reason"])
         self.assertIn("ownership_notes", inputs[0])
+        # The writer is told which word refs this input allows (v50); the repair reads the same list.
+        self.assertEqual(inputs[0]["refs_without_an_item"], inputs[1]["refs_without_an_item"])
+        self.assertLessEqual(set(inputs[0]["refs_without_an_item"]), set(narrative.WORD_REFS))
+        self.assertIn("case", inputs[0]["refs_without_an_item"])
         self.assertEqual([a[0] for a in audits], ["report-narrative", "report-narrative-repair"])
         self.assertEqual(audits[0][2]["raw"], first)                           # Raw output is audited too.
 
@@ -304,6 +308,26 @@ class NarrativeTests(unittest.TestCase):
         self.assertIsNone(narrative.check_block(["영통 아파트값은 다음과 같습니다—3.4%."], ["R2"], payload, outside=True))
         self.assertEqual(narrative.check_block(["영통 아파트값이 –3.4% 움직였습니다."], ["R2"], payload, outside=True),
                          "ungrounded-number:-3.4%")
+
+    def test_an_official_series_read_by_code_sources_an_outside_fact_but_not_a_tax_rule(self):
+        # Review 2026-12-03: a block on the exchange rate that cited the central bank's series was written twice.
+        data = self.data()
+        payload = narrative.build_payload(data["view"], data, self.brief())
+        read = {"ref": "ecos:731Y001-0000001", "label": "원/달러 환율", "unit": "원", "value": "1400",
+                "observed_on": "2026-12-01", "stale": False}
+        empty = {"ref": "ecos:722Y001-0101000", "label": "기준금리", "unit": "%", "value": None, "observed_on": None,
+                 "stale": True}
+        payload["household"]["evidence"] = [read, empty]
+        series = [read["ref"]]
+        self.assertEqual(narrative.check_block(["환율이 올랐습니다."], [], payload), "no-source")
+        self.assertIsNone(narrative.check_block(["환율이 올랐습니다."], series, payload))
+        cases = {"a tax rule": ("양도세가 줄어듭니다.", series, "unofficial-law-source"),
+                 "a series without a reading": ("기준금리가 올랐습니다.", [empty["ref"]], "no-source"),
+                 "policy beside the rate": ("정부 대책으로 환율이 올랐습니다.", series, "no-source"),
+                 "a company fact": ("환율 덕에 실적이 좋아졌습니다.", series, "no-source")}
+        for name, (text, refs, problem) in cases.items():
+            with self.subTest(name):
+                self.assertEqual(narrative.check_block([text], refs, payload), problem)
 
     def test_first_reader_failure_or_no_time_leaves_the_verified_narrative(self):
         data = self.data()

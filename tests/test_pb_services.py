@@ -312,7 +312,7 @@ class BenchmarkAndShieldTests(unittest.TestCase):
         self.assertIn("left_to_spend", narrative.SYSTEM_PROMPT)
         self.assertNotIn("room_with_goals", narrative.SYSTEM_PROMPT)
         self.assertEqual((adviser.PROMPT_VERSION, qa.PROMPT_VERSION, narrative.PROMPT_VERSION),
-                         ("advice-v10", "mail-answer-v21", "narrative-v49"))
+                         ("advice-v10", "mail-answer-v21", "narrative-v50"))
         self.assertIn("spending-room", proposals.RULE_KEYS)
 
 

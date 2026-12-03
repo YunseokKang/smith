@@ -10,10 +10,17 @@
 #   powershell -ExecutionPolicy Bypass -File scripts\install-schedule.ps1 -CounselMinutes 2
 #   powershell -ExecutionPolicy Bypass -File scripts\install-schedule.ps1 -NoCounsel     # ReportDue only
 #   powershell -ExecutionPolicy Bypass -File scripts\install-schedule.ps1 -Remove
+#   powershell -ExecutionPolicy Bypass -File scripts\install-schedule.ps1 -CodeRoot ..\smith-live   # run deployed code
+#
+# -CodeRoot is the folder whose .venv and code the tasks run: the live checkout that scripts\deploy.ps1 keeps at a
+# tested commit. Data and config always come from -Root (this folder). Without -CodeRoot a re-run keeps the code root
+# the tasks already have (so changing -CounselMinutes never moves them back to the working tree); a first install
+# uses -Root, where a file saved mid-edit is live at the next run (dev-notes TS-047).
 #
 # Check afterwards with `smith doctor`.
 param(
     [string]$Root = (Split-Path -Parent $PSScriptRoot),
+    [string]$CodeRoot = "",
     [int]$CounselMinutes = 1,
     [switch]$NoCounsel,
     [switch]$Remove
@@ -35,7 +42,25 @@ if ($Remove) {
 if ($CounselMinutes -lt 1 -or $CounselMinutes -gt 15) { throw "-CounselMinutes must be 1 to 15." }
 
 # pythonw: no console window every few minutes. Output goes to data\report-runs.log instead.
-$Python = Join-Path $Root ".venv\Scripts\pythonw.exe"
+if (-not $CodeRoot) {
+    $Existing = Get-ScheduledTask -TaskPath $TaskPath -TaskName $TaskName -ErrorAction SilentlyContinue
+    $Suffix = "\.venv\Scripts\pythonw.exe"
+    if ($Existing -and $Existing.Actions[0].Execute.ToLower().EndsWith($Suffix.ToLower())) {
+        $CodeRoot = $Existing.Actions[0].Execute.Substring(0, $Existing.Actions[0].Execute.Length - $Suffix.Length)
+    } else {
+        $CodeRoot = $Root
+    }
+}
+$CodeRoot = (Resolve-Path $CodeRoot).Path
+if ($CodeRoot -ne (Resolve-Path $Root).Path) {
+    # A live checkout runs only what scripts\deploy.ps1 installed and tested there: its marker names that commit.
+    $Marker = Join-Path $CodeRoot ".smith-verified"
+    $Head = (& git -C $CodeRoot rev-parse HEAD)
+    if (-not (Test-Path $Marker) -or ((Get-Content $Marker -TotalCount 1).Trim() -ne "$Head".Trim())) {
+        throw "$CodeRoot is not a verified live checkout: run scripts\deploy.ps1 first."
+    }
+}
+$Python = Join-Path $CodeRoot ".venv\Scripts\pythonw.exe"
 $Db = Join-Path $Root "data\smith.db"
 $Config = Join-Path $Root "config\smith.local.toml"
 foreach ($Path in @($Python, $Config)) {
@@ -51,7 +76,7 @@ $Settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoi
     -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Hours 2)
 Register-ScheduledTask -TaskPath $TaskPath -TaskName $TaskName -Action $Action -Trigger $Trigger `
     -Settings $Settings -Description "Smith: scheduled reports and e-mail answers (read-only adviser)" -Force | Out-Null
-Write-Output "Registered $TaskPath$TaskName (every 15 minutes) for $Root."
+Write-Output "Registered $TaskPath$TaskName (every 15 minutes): code $CodeRoot, data $Root."
 
 if ($NoCounsel) {
     if (Get-ScheduledTask -TaskPath $TaskPath -TaskName $CounselTaskName -ErrorAction SilentlyContinue) {
@@ -71,4 +96,4 @@ $CounselSettings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontSt
     -MultipleInstances Parallel -ExecutionTimeLimit (New-TimeSpan -Hours 1)
 Register-ScheduledTask -TaskPath $TaskPath -TaskName $CounselTaskName -Action $CounselAction -Trigger $CounselTrigger `
     -Settings $CounselSettings -Description "Smith: counsel mails ([상담]) answered within minutes (read-only adviser)" -Force | Out-Null
-Write-Output "Registered $TaskPath$CounselTaskName (every $CounselMinutes minute(s)) for $Root."
+Write-Output "Registered $TaskPath$CounselTaskName (every $CounselMinutes minute(s)): code $CodeRoot, data $Root."

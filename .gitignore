@@ -15,3 +15,4 @@ secrets/
 *.sqlite*
 config/smith.local.toml
 .DS_Store
+.smith-verified

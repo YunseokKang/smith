@@ -25,6 +25,23 @@ py -3.10 -m uv pip install --python .venv -e .
 
 uv는 시스템 Python 3.10에 설치돼 있으므로 `py -3.10 -m uv`로 부른다(TS-005).
 
+### 운영 체크아웃과 배포 (2026-12-03, FR-66)
+
+예약 작업은 작업 폴더가 아니라 운영 체크아웃 `..\smith-live`(git worktree, 자체 `.venv`)의 코드를 실행하도록 한다. 작업 폴더에서
+저장한 파일이 다음 15분 실행에 그대로 쓰이는 일을 막는다(TS-047). 데이터(`data\`)와 설정은 작업 폴더의 것을 쓴다.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\deploy.ps1                  # main의 최신 커밋을 운영에 반영
+powershell -ExecutionPolicy Bypass -File scripts\deploy.ps1 -Commit abc1234  # 특정 커밋으로(되돌리기 포함)
+powershell -ExecutionPolicy Bypass -File scripts\install-schedule.ps1 -CodeRoot ..\smith-live   # 처음 한 번: 예약 작업을 운영 체크아웃으로
+```
+
+배포는 예약 작업을 잠시 멈추고, 실행 중인 회차가 끝나기를 기다린 뒤 체크아웃을 옮기고, 거기서 전체 테스트를 돌린다. 실패하면 이전
+커밋으로 되돌리고 작업을 다시 켠다. 커밋하지 않은 변경은 배포되지 않는다. `smith doctor`의 scheduler 줄이 실행 중인 커밋과 main보다
+몇 커밋 뒤인지 보인다. 운영 체크아웃 안에서는 파일을 고치지 않는다. 설치와 테스트를 마친 커밋은 운영 체크아웃의 `.smith-verified`에
+적히고, 이 표식이 현재 커밋과 다르면 배포는 다시 검증하며 `install-schedule.ps1 -CodeRoot`는 등록을 거부한다. 새 커밋도 이전
+커밋도 검증되지 않은 상태로 끝나면 예약 작업은 꺼진 채로 남고 스크립트가 그 사실과 다시 켜는 명령을 알린다.
+
 ### 검증
 
 ```powershell
@@ -501,3 +518,21 @@ editable 설치 후에는 `PYTHONPATH` 설정이 필요 없다.
   폭은 창 대신 `body`의 폭을 폰 폭으로 고정해 잰다. `scripts\phone_fit.py`가 이 방식이다.
 - 예방: 측정마다 새 프로필 폴더를 쓴다(직전 실행의 도우미 프로세스가 로그를 잡고 있을 수 있다). 끝나면 지운다(TS-045, 프로필 하나에
   수 MB씩, 이번에 316MB가 쌓였다).
+
+### TS-049 Evernote 동기화가 `app-not-ready`로 한 건도 읽지 못함: 열려 있던 다른 Evernote 탭 (2026-12-03)
+
+- 증상: 12/1 새벽부터 Evernote 동기화가 모든 출처에서 `app-not-ready`, 읽은 노트 0건. 로그인은 되어 있었다.
+- 원인: Evernote 웹앱이 새 버전을 내면, 같은 브라우저에 예전 버전의 Evernote 탭이 열려 있는 동안 새 탭은 "New Evernote update
+  available. Please close all the other Evernote tabs, then reload"만 보이고 앱을 띄우지 않는다. Aside에 고객이 로그인할 때 쓴 탭이
+  남아 있었다(`listBrowserTabs()`로 확인). 스크립트의 새로고침으로는 풀리지 않고, 고객 탭은 스크립트가 닫을 수 없다(TS-042).
+- 해결: 이 화면을 `other-tab-open`으로 구분해 기록한다. 고객이 Aside의 Evernote 탭을 닫으면 다음 동기화부터 읽는다.
+- 예방: 로그인 뒤 Evernote 탭을 닫아 달라고 안내한다. 이런 고장은 3일 넘으면 운영 안내 메일이 간다(FR-66). 화면 진단은
+  `aside repl`로 `document.body.innerText` 앞부분과 버튼 이름만 읽으면 된다(노트 내용은 읽지 않는다).
+
+### TS-050 Bash heredoc 안의 `\\`가 `\` 하나로 줄어듦 (2026-12-03, 개발 중)
+
+- 증상: 치환 스크립트를 `cat > 파일 <<'EOF'`로 쓰면서 Python 문자열에 역슬래시 두 개를 적었는데, 파일에는 하나만 들어갔다. 고친 소스에
+  `invalid escape sequence` 경고가 났고, PowerShell 스크립트의 경로 비교 문자열도 달라졌다.
+- 원인: 확인하지 못했다(TS-046과 같은 계열로 보인다).
+- 해결·예방: 역슬래시가 든 내용은 heredoc으로 쓰지 않는다. Write·Edit 도구로 쓰거나 스크립트에서 `chr(92)`로 만든다. 쓴 뒤 경고와
+  `git diff`로 확인한다.

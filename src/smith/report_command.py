@@ -678,6 +678,7 @@ def _publish_once(args: argparse.Namespace) -> int:
             _sync_law(args.db, now)   # The tax-law watch (FR-54), weekly.
             _sync_spending(args.db, config, now)   # The month's card statement mail (FR-60), around its arrival.
             _sync_official_prices(args.db, config, now)   # The year's official prices (FR-53), from 1 May.
+            _alert_operator(args.db, config, now)   # A job failing for days: one note, apart from every letter.
             upcoming = delivery.slots_between(config["reports"], tz, now, now + PREPARE_AHEAD)
             if upcoming:
                 # Prepare: research ahead of the scheduled time so the report itself is not delayed.
@@ -846,6 +847,20 @@ def _check_events(db: Path, config: dict[str, Any], now: datetime, *, reason: st
             _say(db, f"Event check ({reason}): nothing", log=reason != "slot")
     except Exception as error:  # noqa: BLE001 - an event check must never block or fail a report run.
         _say(db, f"Event check crashed: {type(error).__name__}")
+
+
+def _alert_operator(db: Path, config: dict[str, Any], now: datetime) -> None:
+    """Mail the operator once when the run log shows a job failing for days (`ops_alert`). Never raises."""
+    from smith import credentials, ops_alert
+    try:
+        outcome = ops_alert.publish(db, config, now=now, recipient=config.get("mail", {}).get("recipient"),
+                                    credentials=credentials.load_gmail())
+    except Exception as error:  # noqa: BLE001 - the note must never block the run that follows.
+        # "note" keeps this line out of the failing-job streams: the note must not report on itself.
+        _say(db, f"Operator note crashed: {type(error).__name__}")
+        return
+    if outcome is not None:
+        _say(db, f"Operator note {outcome['status']}: {outcome['run_key']} {outcome['error_code'] or ''}".rstrip())
 
 
 def _backup_after_send(db: Path, settings: dict[str, Any]) -> None:

@@ -66,7 +66,7 @@ logger = logging.getLogger(__name__)
 # v32: no per-sentence law caveat; the footer says it once (user decision 2026-11-02); the check no longer asks for it.
 # v33: holdings[].week_change and index_moves; a holding that moved 10% or more opens its reason with why (2026-11-03).
 # v34: tax.realized_this_year, this year's sales with their estimated gains and the deduction left (2026-11-03).
-PROMPT_VERSION = "narrative-v49"   # v49: what the mail shows, each card stands alone, the insight's title is its meaning here (§55); v48: the home gap is what is left after the homes' sale, one order for the money of a stock sale, a rule change with its scope and date (§54); v47: one split of the month's surplus and no restating of an unchanged reference group (§51); v46: the reader's pension tax by age, the private-pension limit, the target net of the health-insurance premium (§50); v45: a single annuity is "보유 연금보험", not "연금보험 1" (§48); v44: the week's net-worth change only on the overview, whose holdings a share is of (§47); v43: relationships and close_people on the tax day (§43); v42: replies_recorded (the spouse's replies are answered, their facts not kept); v41: the money needed outside the pensions in the client's wording; v40: the overview per person, whose pay; v39: property and life days per person (§42).
+PROMPT_VERSION = "narrative-v50"   # v50: the words code checks a block's sources by, and what a ref may be (§56: 79% of first drafts were written twice); v49: what the mail shows, each card stands alone, the insight's title is its meaning here (§55); v48: the home gap is what is left after the homes' sale, one order for the money of a stock sale, a rule change with its scope and date (§54); v47: one split of the month's surplus and no restating of an unchanged reference group (§51); v46: the reader's pension tax by age, the private-pension limit, the target net of the health-insurance premium (§50); v45: a single annuity is "보유 연금보험", not "연금보험 1" (§48); v44: the week's net-worth change only on the overview, whose holdings a share is of (§47); v43: relationships and close_people on the tax day (§43); v42: replies_recorded (the spouse's replies are answered, their facts not kept); v41: the money needed outside the pensions in the client's wording; v40: the overview per person, whose pay; v39: property and life days per person (§42).
 MODEL = headless.MODEL
 # A runaway guard, not a cost limit (flat-rate subscription): the markets day cost 4.39 USD on 2026-10-27 and, with a
 # payload a fifth larger, ran past 5.00 on 2026-11-03 (error_max_budget_usd), so that report went out without opinions.
@@ -572,6 +572,27 @@ Hard rules (checked by code; a block that breaks one is deleted):
 - Sources: any block that states an outside fact (policy, regulation, rates, markets, prices) cites the
   R or N refs it rests on. Laws, taxes, loan rules and regulated areas must cite at least one R item of
   tier "official", an N announcement, or "tax" (Smith's own tax rules and calculations in the input).
+  Code checks this by the words below before the letter goes out, and a block that fails is written a second
+  time, so check every block against them before you answer:
+  * A block that uses any of 환율, 주가, 지수, 실적, 매출, 영업이익, 순이익, 목표가, 전망, 기준금리, 한국은행, 연준,
+    금통위, FOMC, 정부, 정책, 규제, 인상, 인하, 발표 needs in its refs a research item (R*), an announcement (N*),
+    "filing" or "tax". A block that only reads a rate or the exchange rate (기준금리, 환율, 한국은행, 연준, 인상, 인하
+    and none of the other words) may instead cite the household.evidence series it reads, when that series has a
+    value and is not stale. A holding's paragraph that
+    speaks of the share price or results cites that company's own findings (the items of its research_topic) or
+    "filing"; when the input holds neither, speak from the household's side (평가액, 수익률, 비중) and leave those
+    words out.
+  * A block that uses any of 세금, 양도세, 과세, 비과세, 종부세, 취득세, 재산세, 세액공제, 대출 한도, LTV, DSR, 규제지역
+    needs an official-tier R item, an N announcement or "tax" in its refs. A tax amount, a deduction left or an order
+    of selling that comes from the input's own tax fields (tax, a holding's tax flag, a tax proposal) cites "tax".
+  * A ref is an id the input gives as a `ref` (R*, N*, the household's records and series), or one of the words in
+    `refs_without_an_item` (such as "tax", "filing", "people", "case": only those listed there). A proposal's key
+    (emergency-reserve, surplus-plan, spending-room ...), a holding's symbol and a research topic (T*, H*) are
+    not refs: a block that cites one is written again.
+  * Every figure in a block is in the household's own input or in a research item that this same block lists in
+    refs. A figure taken from an item the block does not list is the most common reason a block is written again:
+    list the item, or leave the figure out. Copy a figure with the sign and unit the input gives it; never compute a
+    new one (a difference, a ratio, a sum) yourself.
   Never add "현행 법령 확인 필요" or ask the client to confirm the law: the mail's footer carries the one reminder to confirm current law (user decision 2026-11-02).
 - Refs go only in refs arrays. Never write ref codes (R1, A3, N2 ...) in the prose; describe in words.
 - Never write that prices, rates or returns will certainly move, or that a loan or outcome is guaranteed.
@@ -1290,6 +1311,8 @@ def write(view: Any, data: dict[str, Any], brief: dict[str, Any] | None, *, secr
     started = clock()
     payload = build_payload(view, data, brief, client_memory, last_report)
     sent = payload if notes is None else {**payload, **notes}
+    # Which word refs this input allows (v50): the writer cited "tax" or a proposal's key where code accepts neither.
+    sent = {**sent, "refs_without_an_item": sorted(_known_refs(payload) & set(WORD_REFS))}
     text = json.dumps(sent, ensure_ascii=False)
     check_outbound(text, secrets)
     output, cost = _call(text, "report-narrative", executable, model, runner, audit, system_prompt, timeout_seconds)
@@ -1825,7 +1848,7 @@ def describe(problem: str) -> str:
 def verify(output: dict[str, Any], payload: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
     """Check every block; return (verified output, dropped entries "path:reason[:detail]")."""
     output = with_blocks(output)
-    known_refs = _known_refs(payload)
+    known_refs, series = _known_refs(payload), _series_refs(payload)
     brief_items = {item["ref"]: item for item in (payload["brief"] or {}).get("items_untrusted", [])}
     official = {ref for ref, item in brief_items.items() if item.get("tier") == "official"}
     internal = _internal_text(payload)
@@ -1853,7 +1876,7 @@ def verify(output: dict[str, Any], payload: dict[str, Any]) -> tuple[dict[str, A
         return True
 
     def check(path: str, texts: list[str], refs: list[str], *, outside: bool = False) -> bool:
-        reason = _problem(texts, refs, known_refs, official, outside) or style_problem(texts)
+        reason = _problem(texts, refs, known_refs, official, outside, series) or style_problem(texts)
         if reason is None:
             allowed_numbers, allowed_figures, allowed_amounts = set(corpus), set(figures), set(amounts)
             allowed_percents = set(percents)
@@ -1961,7 +1984,7 @@ def check_block(texts: list[str], refs: list[str], payload: dict[str, Any], *, o
     e-mail answers too). Returns the first problem as "reason[:detail]", or None."""
     brief_items = {item["ref"]: item for item in (payload["brief"] or {}).get("items_untrusted", [])}
     official = {ref for ref, item in brief_items.items() if item.get("tier") == "official"}
-    reason = _problem(texts, refs, _known_refs(payload), official, outside) or style_problem(texts)
+    reason = _problem(texts, refs, _known_refs(payload), official, outside, _series_refs(payload)) or style_problem(texts)
     if reason is not None:
         return reason
     internal = _internal_text(payload)
@@ -1977,15 +2000,24 @@ def check_block(texts: list[str], refs: list[str], payload: dict[str, Any], *, o
     return f"ungrounded-number:{','.join(stray[:5])}" if stray else unnatural(texts)
 
 
-def _problem(texts: list[str], refs: list[str], known_refs: set[str], official: set[str], outside: bool) -> str | None:
-    """The first rule a block breaks, apart from numbers."""
+def _problem(texts: list[str], refs: list[str], known_refs: set[str], official: set[str], outside: bool,
+             series: frozenset[str] = frozenset()) -> str | None:
+    """The first rule a block breaks, apart from numbers. `series` are the refs of the official statistics code read
+    (household.evidence: central-bank rates and exchange rates): one of them is a source for an outside fact, as a
+    research item is, but not for a law or tax rule (review 2026-12-03: a block on the exchange rate that cited the
+    central bank's own series was rejected as unsourced)."""
     joined = " ".join(texts)
     if any(ref not in known_refs for ref in refs):
         return "unknown-ref"
     if adviser._text_refs(joined) or _RESEARCH_REF.search(joined):
         return "ref-in-prose"
     sources = [ref for ref in refs if (ref[:1] in "RN" and ref[1:].isdigit()) or ref in ("tax", "filing")]
-    if (outside or any(word in joined for word in _OUTSIDE)) and not sources:
+    found = [word for word in _OUTSIDE if word in joined]
+    # A series vouches only for what a series shows: a block whose outside words are all about rates or the exchange
+    # rate. Policy, prices and company facts still need a research item or an announcement.
+    by_series = (not outside and bool(found) and all(word in _SERIES_WORDS for word in found)
+                 and any(ref in series for ref in refs))
+    if (outside or found) and not sources and not by_series:
         return "no-source"
     if any(word in joined for word in _LAW):
         if not any(ref in official or ref.startswith("N") or ref == "tax" for ref in sources):
@@ -2000,6 +2032,17 @@ def _problem(texts: list[str], refs: list[str], known_refs: set[str], official: 
 
 _RESEARCH_REF = re.compile(r"(?<![A-Za-z0-9_-])R\d+(?![A-Za-z0-9_-])")
 _RESEARCH_SOURCE = re.compile(r"[RN]\d+")   # A research finding or a news item, as a ref.
+
+
+WORD_REFS = ("case", "tax", "filing", "people")   # Refs that name a kind of input instead of one item.
+_SERIES_WORDS = frozenset({"기준금리", "환율", "한국은행", "연준", "연방준비", "인상", "인하"})   # What a rate series can vouch for.
+
+
+def _series_refs(payload: dict[str, Any]) -> frozenset[str]:
+    """The refs of the official statistics in the input (household.evidence) that hold a current reading. A series
+    with no value, no date or a stale one vouches for nothing (Codex review 2026-12-03: an empty series passed)."""
+    return frozenset(item["ref"] for item in payload["household"].get("evidence", [])
+                     if item.get("value") is not None and item.get("observed_on") and not item.get("stale"))
 
 
 def _known_refs(payload: dict[str, Any]) -> set[str]:

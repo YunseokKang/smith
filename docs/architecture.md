@@ -745,8 +745,13 @@ Gmail API, 기본 권한은 `gmail.send` 하나. 질의응답을 켜면 `--read`
   없는 틱에서 사건 안내(report-design §29, `smith.events`)를 하루 한 번 `[events] check_time` 이후에 점검하고, 보고서를
   보낸 직후 한 번 더 점검한다(`event_checks`·`event_notes`, 원장 v18). 사건 안내는 보고서 슬롯을 쓰지 않는다.
 - 점검: `smith doctor`가 원장(스키마·무결성), 설정, 자격 증명(존재 여부만), 스케줄러(상태·마지막 결과·다음 실행·실행
-  코드 위치), 출처별 마지막 동기화, 조사, 발송, 메일 답변, 최근 실행 로그 오류를 한 번에 보인다. 아무것도 쓰지
-  않는다. 스케줄러는 `schtasks`가 콘솔 없이 한국어 필드명을 내므로 PowerShell `Get-ScheduledTask` JSON으로 읽는다.
+  코드 위치), 출처별 마지막 동기화, 조사, 발송, 메일 답변, 실행 로그에서 읽은 실패 중인 작업(`smith.runlog`, FR-66)과
+  최근 오류를 한 번에 보인다. 아무것도 쓰지 않는다. 원장에 기록이 없는 개인 자료 동기화(Evernote·Keep·주소록·Fitbit)와
+  배당·세법 확인은 로그 한 줄이 유일한 기록이라, 작업별로 마지막 성공 뒤 이어진 실패 줄을 세어 "언제부터 실패 중"을 보인다.
+  3일 넘게 이어지면 문제로 올리고, `run-due`가 운영 안내 한 통을 보낸다(`smith.ops_alert`, `daily_runs`의 product `ops`).
+  예약 작업이 실행하는 코드는 운영 체크아웃(`scripts\deploy.ps1`가 테스트를 통과한 커밋으로 맞춘 `..\smith-live`)이어야 하고,
+  작업 폴더를 실행 중이면 doctor가 경고한다. `scripts\install-schedule.ps1`의 `-CodeRoot`가 코드 위치를 정하며 데이터와 설정
+  경로(`-Root`)는 바뀌지 않는다. 스케줄러는 `schtasks`가 콘솔 없이 한국어 필드명을 내므로 PowerShell `Get-ScheduledTask` JSON으로 읽는다.
   `pythonw`에는 콘솔이 없으므로 설정 오류·자격 증명 누락·발송 결과·비정상 종료는 `data/report-runs.log`에 남기고,
   회차가 정해진 뒤의 설정 누락은 원장에 `failed`(`setup-*`)로도 기록한다.
 
