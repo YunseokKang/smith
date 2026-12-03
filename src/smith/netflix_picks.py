@@ -2,7 +2,7 @@
 or acclaimed recent works — films, series, documentaries — that the household can actually play tonight.
 
 One web call carrying no personal data (the date, the titles shown in the last REPEAT_DAYS, and the subjects the
-household likes as the outing picks' coarse labels, `outing.liked_labels`: "인문·책", "과학·교양(강연·다큐)", never a
+household likes as the taste profile's coarse labels, `taste_profile.liked_labels`: "인문·책", "과학·교양(강연·다큐)", never a
 remembered sentence; client 2026-11-29: "컨텐츠 추천등에 참고해") proposes candidates; code decides what is shown:
 
 - the title must have a Netflix title page (`https://www.netflix.com/kr/title/<id>`), and that page, fetched from this
@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlsplit
 
-from smith import headless, korean, ledger, sources, talk
+from smith import headless, korean, ledger, sources, talk, taste_profile
 from smith.payload import check_outbound, mask_identifiers
 
 MODEL = headless.MODEL
@@ -123,12 +123,10 @@ def research_and_store(db: Path, *, now: datetime, day: date, avoid: list[str], 
         if found is not None and found["brief"].get("prompt_version") == PROMPT_VERSION:
             return {"outcome": "reused", "items": found["brief"]["items"], "error_code": None}
     brief_id = f"netflix-{day.isoformat()}-{uuid.uuid4().hex[:8]}"
-    from smith import outing   # Here: outing reaches the event sources, which this module does not need at import.
-
     try:
         result = (researcher or research_picks)(today=now.date(), avoid=avoid, avoid_ids=set(avoid_ids), secrets=secrets,
                                                 executable=executable or headless.find_claude(), runner=runner,
-                                                likes=outing.liked_labels(db))
+                                                likes=taste_profile.liked_labels(db))
     except headless.HeadlessError as error:
         with closing(ledger.connect(db)) as conn:
             ledger.record_research(conn, brief_id=brief_id, created_at=now, topics=topic_list, outcome="failure",
@@ -146,7 +144,7 @@ def research_picks(*, today: date, avoid: list[str], secrets: list[str], executa
                    runner: headless.Runner = subprocess.run, model: str = MODEL, fetcher: Fetcher | None = None,
                    likes: list[str] | None = None) -> dict[str, Any]:
     """One web call, then the Netflix page check and the acclaim check. Raises headless.HeadlessError on a failed call.
-    `likes` are coarse subject labels (`outing.liked_labels`), never a remembered sentence."""
+    `likes` are coarse subject labels (`taste_profile.liked_labels`), never a remembered sentence."""
     prompt = json.dumps({"today": today.isoformat(), "count": CANDIDATES, "avoid": avoid[:REPEAT_DAYS * COUNT],
                          "household_likes": list(likes or [])[:16]}, ensure_ascii=False)
     check_outbound(prompt, secrets)

@@ -42,7 +42,7 @@ from pathlib import Path
 from typing import Any
 
 from smith import (dart, editions, gmail, headless, korean, ledger, memory, narrative, perspective, principles, qa_lookup,
-                   report_html, research)
+                   report_html, research, taste_profile)
 from smith import proposal_reply
 from smith.config import DEFAULT_TIMEZONE, local_time
 from smith.payload import check_outbound, mask_identifiers
@@ -676,7 +676,7 @@ def _look_up(db: Path, data: dict[str, Any], payload: dict[str, Any], brief: dic
 def _stored_memory(db: Path) -> list[memory.Fact]:
     """The client memory; an unreadable folder means answering without it rather than not answering."""
     try:
-        return memory.load(memory.directory(db))
+        return taste_profile.load_shared(memory.directory(db))
     except (OSError, UnicodeDecodeError):
         return []
 

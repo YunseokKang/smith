@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from smith import (agenda, contacts, credentials, daily, daily_html, gmail, headless, keep, korean, ledger, memory, people,
-                   sources)
+                   sources, taste_profile)
 from smith.config import local_time
 from smith.payload import check_outbound, mask_identifiers
 
@@ -228,7 +228,7 @@ def answer(db: Path, ctx: dict[str, Any], question_text: str, *, now: datetime, 
     "researched": bool, "problems"}.
     """
     call = caller or _headless_caller(db, now, executable or headless.find_claude(), runner)
-    facts = memory.load(memory.directory(db))
+    facts = taste_profile.load_shared(memory.directory(db))
     chosen = memory.retrieve(facts, question_text)
     # The client's own Keep and Evernote notes about the matter asked (daily design §13): a few, masked, never the store.
     notes = keep.search(keep.load_all(db), question_text, limit=5)

@@ -37,7 +37,7 @@ from typing import Any
 
 from smith import (aside, cases, contacts, credentials, daily_html, daily_qa, dining, dining_command, dining_view,
                    future_income, health, health_qa, health_writer, headless, keep, korean, ledger, memory, people,
-                   places, qa, reader, sources, weather)
+                   places, qa, reader, sources, taste_profile, weather)
 from smith.config import local_time
 from smith.payload import PayloadRejected, build_context, check_outbound, load_view, mask_identifiers
 
@@ -518,8 +518,9 @@ def assemble(db: Path, config: dict[str, Any], route_plan: dict[str, Any], quest
         ctx["client_notes"], status["notes"] = [], f"unavailable: {type(error).__name__}"
     try:
         # Counsel facts included; the taste lines always go (newest first), whatever the question's words are: a
-        # "이번 주말 어디 갈까" shares no word with "스카이 피크닉이 가장 좋았어".
-        chosen = memory.retrieve(memory.load(memory.directory(db), private=True), query,
+        # "이번 주말 어디 갈까" shares no word with "스카이 피크닉이 가장 좋았어". The taste summary (FR-65) sorts them.
+        folder = memory.directory(db)
+        chosen = memory.retrieve(memory.load(folder, private=True) + taste_profile.summary_facts(folder), query,
                                  pinned_topics=(*memory.PINNED, "taste"))
         ctx["client_memory"], status["memory"] = memory.for_model(chosen), len(chosen)
     except (OSError, UnicodeDecodeError) as error:

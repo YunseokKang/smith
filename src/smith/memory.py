@@ -20,7 +20,9 @@ with the call's text (Korean particles still match: "푸른마을을" shares "�
 character budget. When everything fits, everything is sent.
 
 Facts are the client's statements, not ledger facts: prompts say so, and a figure taken from one is
-flagged like a figure from the client's question. Identifiers (phone, e-mail, account numbers) and
+flagged like a figure from the client's question. The one exception is the taste summary (topic "taste_summary",
+source "Smith 분류"), which code builds from the client's taste lines in fixed words (`taste_profile`, FR-65); it says
+that of itself and holds no figure. Identifiers (phone, e-mail, account numbers) and
 building or unit numbers are removed when a fact is written and again when it is read.
 """
 import math
@@ -41,12 +43,14 @@ TOPICS = {"profile": "가구·인적 사항", "property": "부동산·주거", "
           # What the client said of a place, an outing or an experience, and how they want recommendations (user decision
           # 2026-11-22), as they wrote it in a counsel reply.
           "taste": "취향·다녀온 곳"}
-PINNED = ("profile", "preference")   # Always sent: they shape every answer.
+# No file: `taste_profile.load_shared` adds this one line, made by code from the taste lines (FR-65).
+TASTE_SUMMARY = "taste_summary"
+PINNED = ("profile", "preference", TASTE_SUMMARY)   # Always sent: they shape every answer.
 # Read only by the thread that wrote them (FR-49, review 2026-11-01): what the client says in a counsel may be about
 # anything, the body included, so it never reaches the finance, daily or health calls through the shared memory.
 # The taste lines are the client's whole sentences, which may say something of a body no word list catches ("아내는
-# 입덧이 심해서 야경은 힘들었어", Codex review 2026-11-22): they are read only by the counsel letters and, as tag weights
-# worked out in code, by the weekend outing picks (`load(private=("taste",))`).
+# 입덧이 심해서 야경은 힘들었어", Codex review 2026-11-22): only the counsel letters read them whole; the other calls
+# get the summary `taste_profile` builds from them in fixed words (FR-65), and the outing picks its weights.
 PRIVATE = ("counsel", "taste")
 MAX_FACT_CHARS = 300
 BUDGET_CHARS = 4000                  # About 25 facts; beyond this only the most relevant are sent.
@@ -254,7 +258,9 @@ def retrieve(facts: list[Fact], query: str, *, budget: int = BUDGET_CHARS, pinne
     """The facts to send with one call: pinned topics first (newest first), then the most relevant, within `budget`."""
     if sum(len(f.text) for f in facts) <= budget:
         return sorted(facts, key=_recency, reverse=True)
-    pinned = sorted((f for f in facts if f.topic in pinned_topics), key=_recency, reverse=True)
+    # The taste summary first: long profile and preference lines must not crowd it out (Codex review 2026-11-29).
+    pinned = sorted((f for f in facts if f.topic in pinned_topics), key=lambda f: (f.topic == TASTE_SUMMARY, _recency(f)),
+                    reverse=True)
     others = [f for f in facts if f.topic not in pinned_topics]
     weights = _idf(others)
     wanted = _bigrams(query)

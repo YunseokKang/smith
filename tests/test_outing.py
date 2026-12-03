@@ -9,7 +9,7 @@ import urllib.error
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
-from smith import config, memory, outing, outing_command, outing_sources
+from smith import config, memory, outing, outing_command, outing_sources, taste_profile
 from smith.outing_sources import DayWeather, Event
 
 SAT, SUN = date(2031, 3, 8), date(2031, 3, 9)
@@ -26,7 +26,7 @@ def sky(day: date, pop: int = 10, air: str | None = "보통", tmax: float = 15.0
     return DayWeather(day, "흐리고 비" if pop >= 60 else "맑음", pop, 5.0, tmax, "단기예보", air)
 
 
-ART = outing.Taste({"art": outing.LIKED}, {"art": "미술 전시 관람을 즐겨요"})
+ART = taste_profile.Profile({"art": taste_profile.LIKED}, {"art": "미술 전시 관람을 즐겨요"})
 SEOUL = outing.Range(("서울",), ())
 
 
@@ -73,62 +73,27 @@ class DatesAndRangeTest(unittest.TestCase):
 
 
 class TasteTest(unittest.TestCase):
-    def test_only_the_clients_leisure_words_count(self) -> None:
-        facts = [memory.Fact("preference", "경험 소비 취향: 미술·역사 전시 관람, 테니스 등 웰니스", None, "메일"),
-                 memory.Fact("preference", "역사적 저점에서는 분할 매수한다", None, "메일"),    # Finance, no leisure cue.
-                 memory.Fact("plan", "주말에 공원 산책을 즐겨요", None, "메일")]           # Not a preference fact.
-        taste = outing.taste_from_memory(facts)
-        self.assertEqual(set(taste.liked()), {"art", "history", "wellness"})
-        self.assertNotIn("nature", taste.weights)
-        self.assertEqual(outing.taste_from_memory([]).liked(), [])
+    """The profile itself is tested in test_taste_profile; here, how the picks use it."""
 
-    def test_what_the_client_said_after_an_outing_counts(self) -> None:
-        # The taste topic holds the client's feedback as written (a counsel reply, 2026-11-22): no leisure cue is
-        # asked of it, and a place they did not get to see says nothing about liking it.
-        facts = [memory.Fact("taste", "전망대가 가장 좋았어. 미디어 아트와 멋진 야경조합이 만족도가 높았어. 미술관은 전시는 못봤어.", None, "메일"),
-                 memory.Fact("taste", "색다른 이벤트와 체험거리가 많고 깔끔하고 그래서", None, "메일"),
-                 memory.Fact("counsel", "클래식 공연이 좋았어", None, "메일")]      # A counsel-only line is not read here.
-        taste = outing.taste_from_memory(facts)
-        self.assertEqual(set(taste.liked()), {"media", "festival", "craft"})
-        self.assertNotIn("art", taste.weights)
-        for unseen in ("미술관 전시는 보지 못했어.", "미술관 전시는 못 봤어.", "전시는 못봐서 다음에 가려고"):
-            with self.subTest(unseen=unseen):
-                self.assertEqual(outing.taste_from_memory([memory.Fact("taste", unseen, None, "메일")]).weights, {})
-
-    def test_science_talks_and_documentaries_are_a_subject_and_only_coarse_labels_leave(self) -> None:
-        import tempfile
-        from pathlib import Path
-        liked = "콘텐츠 취향: 두 과학자의 책과 강연, 그들이 나오는 교양 프로그램(다큐멘터리 등)을 좋아한다"
-        self.assertEqual(outing.taste_from_memory([memory.Fact("preference", liked, None, "대화")]).liked(), ["science"])
-        # "물리치료" is a treatment, not physics.
-        self.assertEqual(outing.taste_from_memory([memory.Fact("taste", "물리치료가 좋았어", None, "메일")]).liked(), [])
+    def test_event_tags_a_dislike_and_degree_and_a_liked_place(self) -> None:
         self.assertEqual(outing.event_tags(event("김박사의 우주 특강", category="교육/체험")), ("craft", "science"))
-        shows = "어느 PD의 강연과 예능 프로그램을 좋아한다"
-        self.assertEqual(set(outing.taste_from_memory([memory.Fact("preference", shows, None, "대화")]).liked()),
-                         {"science", "variety"})
-        with tempfile.TemporaryDirectory() as tmp:
-            folder = memory.directory(Path(tmp) / "smith.db")
-            folder.mkdir(parents=True)
-            (folder / "preference.md").write_text(f"- 2026-11-29 · 대화 · {liked}\n", encoding="utf-8")
-            self.assertEqual(outing.liked_labels(Path(tmp) / "smith.db"), ["과학·교양(강연·다큐)"])
-            (folder / "taste.md").write_bytes("- 취향 ".encode("cp949"))   # not UTF-8: no hint, no failure
-            self.assertEqual(outing.liked_labels(Path(tmp) / "smith.db"), [])
-        self.assertEqual(outing.liked_labels(Path(tmp) / "gone.db"), [])
+        self.assertEqual(outing.event_tags(event("에버랜드 겨울 퍼레이드", source="tour", category="EV030100")),
+                         ("festival", "themepark"))
 
-    def test_a_dislike_is_never_a_liking(self) -> None:
-        def taste(text: str) -> outing.Taste:
-            return outing.taste_from_memory([memory.Fact("preference", text, None, "메일")])
-        for text, liked, disliked in (
-                ("미술 전시를 좋아하지 않습니다", [], ["art"]),
-                ("미술 전시는 싫고 클래식을 좋아합니다", ["music"], ["art"]),
-                ("클래식 공연은 좋아하지만 뮤지컬은 별로예요", ["music"], ["stage"]),
-                ("미술 전시를 좋아해요. 현대 미술 전시는 싫어요", [], [])):      # Both ways: unclear, neutral.
-            with self.subTest(text=text):
-                found = taste(text)
-                self.assertEqual((found.liked(), found.disliked()), (liked, disliked))
+        def taste(text: str) -> taste_profile.Profile:
+            return taste_profile.profile([memory.Fact("preference", text, None, "메일")])
         disliked = rank([event("가을 기획전"), event("시민 음악회", category="클래식")],
                         taste=taste("미술 전시는 싫고 클래식을 좋아합니다")).picks
         self.assertEqual(disliked[0].event.title, "시민 음악회")
+        # A strong liking outranks a plain one, and an event at a place the client said they liked comes first.
+        strong = rank([event("가을 기획전"), event("시민 음악회", category="클래식")],
+                      taste=taste("클래식 공연을 즐겨요. 미술 전시는 정말 좋아해요")).picks
+        self.assertEqual(strong[0].event.title, "가을 기획전")
+        liked = taste_profile.profile([memory.Fact("taste", "놀이공원을 좋아해. 롯데월드가 즐거웠어", None, "대화")])
+        picks = rank([event("가을 놀이 축제", category="축제-기타"), event("롯데월드 가을 축제", category="축제-기타")],
+                     taste=liked).picks
+        self.assertEqual(picks[0].event.title, "롯데월드 가을 축제")
+        self.assertIn("좋았다고 하신 롯데월드", picks[0].reasons)
 
 
 class RankTest(unittest.TestCase):
@@ -235,7 +200,7 @@ class RankTest(unittest.TestCase):
         self.assertEqual([p.event.source for p in out.picks], ["seoul"])
         standing = event("상설 전통 의식", source="tour", category="EV020100", place="서울특별시 중구",
                          start=date(2031, 1, 1), end=date(2031, 12, 31))
-        out = rank([standing, event("주말 시장 축제", category="축제-기타")], taste=outing.Taste({}, {}))
+        out = rank([standing, event("주말 시장 축제", category="축제-기타")], taste=taste_profile.Profile({}, {}))
         self.assertEqual(out.picks[0].event.title, "주말 시장 축제")
         self.assertIn("늘 하는 상설 행사", out.picks[1].reasons)
 

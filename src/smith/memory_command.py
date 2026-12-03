@@ -1,12 +1,12 @@
-"""`smith memory`: add what the client said, list what Smith remembers, preview what a call would send, and the monthly
-memory check (FR-52): preview it, send it now, or show its runs."""
+"""`smith memory`: add what the client said, list what Smith remembers, preview what a call would send, show the taste
+profile code builds from it (FR-65), and the monthly memory check (FR-52): preview it, send it now, or show its runs."""
 import argparse
 from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from smith import memory
+from smith import memory, taste_profile
 from smith.config import load_config, local_time
 
 DEFAULT_LOCAL_CONFIG = Path("config/smith.local.toml")
@@ -15,9 +15,11 @@ PREVIEW_DIR = Path("reports")   # Ignored by Git, like the other previews.
 
 def add_parser(sub: Any, default_db: Path) -> None:
     command = sub.add_parser("memory", help="What the client told Smith (Markdown files next to the ledger)")
-    command.add_argument("action", choices=("add", "list", "search", "path", "review", "review-send", "review-status"),
+    command.add_argument("action", choices=("add", "list", "search", "taste", "path", "review", "review-send",
+                                               "review-status"),
                          help="add TOPIC TEXT: remember a fact; list: show all; search TEXT: the facts a call "
-                              "about TEXT would receive; path: the memory folder; review: build this month's memory "
+                              "about TEXT would receive; taste: the taste profile by category and the summary every "
+                              "call gets; path: the memory folder; review: build this month's memory "
                               "check and write the HTML to reports/ (never sends); review-send: send it now (manual run); "
                               "review-status: recent runs")
     command.add_argument("words", nargs="*", help=f"add: topic ({', '.join(memory.TOPICS)}) then the fact; "
@@ -35,6 +37,14 @@ def run(args: argparse.Namespace) -> int:
         return 0
     if args.action.startswith("review"):
         return _review(args)
+    if args.action == "taste":
+        try:
+            found = taste_profile.load(folder)
+        except (OSError, UnicodeError):
+            print("기억 파일을 읽지 못했습니다.")
+            return 2
+        print("\n".join(taste_profile.render(found)))
+        return 0
     if args.action == "add":
         if len(args.words) < 2 or args.words[0] not in memory.TOPICS:
             print(f"Give a topic ({', '.join(memory.TOPICS)}) and the fact, for example: "
@@ -46,13 +56,13 @@ def run(args: argparse.Namespace) -> int:
               else f"Remembered under {memory.TOPICS[fact.topic]}: {fact.text}")
         return 0
     facts = memory.load(folder, private=True)   # The client's own listing shows the counsel topic too.
-    if args.action == "search":
-        facts = memory.retrieve(facts, " ".join(args.words))
+    if args.action == "search":   # The shared calls also get the taste summary (FR-65).
+        facts = memory.retrieve(facts + taste_profile.summary_facts(folder), " ".join(args.words))
     if not facts:
         print("Nothing remembered yet." if args.action == "list" else "No fact would be sent.")
     for fact in facts:
         when = fact.recorded_on.isoformat() if fact.recorded_on else "날짜 없음"
-        print(f"[{memory.TOPICS[fact.topic]}] {when} · {fact.source} · {fact.text}")
+        print(f"[{memory.TOPICS.get(fact.topic, '취향 요약')}] {when} · {fact.source} · {fact.text}")
     return 0
 
 

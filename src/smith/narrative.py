@@ -44,7 +44,7 @@ from pathlib import Path
 from typing import Any
 
 from smith import (adviser, editions, fundamentals, future_income, headless, holdings, insiders, korean, ledger, memory,
-                   pension, people, perspective, principles, reader, research, stress, tax)
+                   pension, people, perspective, principles, reader, research, stress, taste_profile, tax)
 from smith.fmt import short_won
 from smith.payload import PayloadRejected, build_context, check_outbound, won
 from smith.proposals import Proposal, home_gap_counts, trim_destination, trim_schedule, urgency
@@ -2417,7 +2417,7 @@ def report_memory(db: Path, data: dict[str, Any]) -> tuple[list[dict[str, Any]],
     if edition is not None and "relationships" in edition.sections:
         query += " " + RELATIONSHIP_QUERY
     try:
-        facts = memory.load(memory.directory(db))
+        facts = taste_profile.load_shared(memory.directory(db))
     except (OSError, UnicodeDecodeError) as error:
         return [], {"stored": None, "sent": 0, "error_code": type(error).__name__}
     chosen = memory.retrieve(facts, query)

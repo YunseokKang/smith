@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from smith import headless, household_stats, korean, ledger, memory, sources, spending
+from smith import headless, household_stats, korean, ledger, memory, sources, spending, taste_profile
 from smith.payload import PayloadRejected, check_outbound
 
 logger = logging.getLogger(__name__)
@@ -477,7 +477,7 @@ def write(db: Path, *, today: date, now: datetime, secrets: list[str], executabl
         constraints = [c.text for c in health.load(health.path(db)).constraints]
     except (health.HealthError, OSError):
         constraints = []
-    facts = memory.retrieve(memory.load(memory.directory(db)), "소비 지출 취향 좋아하는 커피 술 운동 건강 여행 책 구독 카드")
+    facts = memory.retrieve(taste_profile.load_shared(memory.directory(db)), "소비 지출 취향 좋아하는 커피 술 운동 건강 여행 책 구독 카드")
     card = _card(where)
     terms = [] if view["angle"] != "benefits" else card_terms(
         db, view["latest"]["settled"], card, now=now, secrets=secrets, executable=executable, runner=runner, model=model)

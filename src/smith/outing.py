@@ -4,8 +4,9 @@ the couple.
 Code does everything a number or a rule decides, as for restaurants (§17): the dates (this weekend, joined to an
 adjacent public holiday), the range (the client's `[outing] default_areas`, or a 구·시 named in the question), what
 is on (official sources, `outing_sources`), the weather fit (outdoor events need a dry day; on a day whose dust
-forecast is 나쁨 or worse an airway-sensitive household gets indoor picks only), the taste (tags the client's own
-words in memory name, weighted above the neutral ones), the distance from home (district precision) and the
+forecast is 나쁨 or worse an airway-sensitive household gets indoor picks only), the taste (`taste_profile`: the
+categories the client's own words like, a strong liking above a plain one above the neutral ones, and an event at a
+place they said they liked), the distance from home (district precision) and the
 variety of the three picks. Every line the reader sees is written here, so the CLI, the Thursday evening card and a
 counsel letter say the same thing.
 
@@ -22,13 +23,11 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from smith import memory, weather
+from smith import taste_profile, weather
 from smith.outing_sources import DayWeather, Event
 
 WEEKDAYS_KO = "월화수목금토일"
-NEUTRAL = 0.3          # A tag the client never mentioned.
-LIKED = 1.0            # A tag the client's own words name.
-EXTRA_LIKED = 0.1      # Each further liked tag on the same event.
+EXTRA_LIKED = 0.1      # Each further liked tag on the same event, and an event at a place the client liked.
 KIDS = 0.4             # Children's programmes: kept, but well below (a couple's outing).
 ENDING = 1.15          # A run of several days that ends within a week: now or never.
 ENDING_DAYS = 7
@@ -44,33 +43,6 @@ STANDING = 0.6
 REPEAT_DAYS = 60       # A place recommended (and sent) within this many days is not repeated.
 HISTORY_KEEP_DAYS = 120
 
-# Tags: reader label and the words that name them, in the client's memory or in an event's title.
-TAGS: dict[str, tuple[str, tuple[str, ...]]] = {
-    "art": ("미술·전시", ("미술", "전시", "갤러리", "미술관", "사진전", "비엔날레", "아트페어", "작품전", "개인전", "기획전")),
-    # Light and screens one walks into (the client's feedback of 2026-11-21: "미디어 아트와 멋진 야경조합").
-    "media": ("미디어아트·야경", ("미디어아트", "미디어 아트", "미디어파사드", "몰입형", "야경", "전망대", "일루미네이션",
-                            "루미나리에", "빛축제", "라이트쇼", "프로젝션")),
-    "history": ("역사·문화유산", ("역사", "박물관", "고궁", "궁궐", "유적", "문화유산", "국가유산", "전통", "한옥", "왕릉")),
-    "books": ("인문·책", ("인문", "철학", "고전", "독서", "서점", "도서관", "문학", "북토크", "낭독", "에세이")),
-    # Talks and programmes that explain science and ideas to the public (client 2026-11-29: the books, talks and TV
-    # appearances of popular-science lecturers, EBS documentaries, 교양 shows). "물리학", not "물리": 물리치료.
-    "science": ("과학·교양(강연·다큐)", ("과학", "강연", "특강", "강좌", "렉처", "교양", "천문", "우주", "물리학", "뇌과학",
-                                     "다큐")),
-    # Variety and reality shows (client 2026-11-29: "넷플에 예능도 다큐도 있으니"); for an outing, a show taped before
-    # an audience.
-    "variety": ("예능", ("예능", "리얼리티", "버라이어티", "토크쇼", "공개방송")),
-    "music": ("음악 공연", ("클래식", "음악회", "콘서트", "오케스트라", "국악", "재즈", "리사이틀", "독주회", "독창회", "실내악")),
-    "stage": ("무대 공연", ("뮤지컬", "연극", "오페라", "무용", "발레")),
-    "nature": ("자연·산책", ("산책", "공원", "숲", "정원", "수목원", "자연", "호수", "단풍", "둘레길", "트레킹", "경관")),
-    "drive": ("드라이브·근교", ("드라이브", "근교", "바다", "해안", "여행지")),
-    "food": ("미식", ("미식", "다이닝", "맛집", "푸드", "디저트", "와인", "커피", "티룸", "먹거리")),
-    "wellness": ("운동·웰니스", ("테니스", "웰니스", "요가", "명상", "스파", "러닝", "마라톤", "자전거")),
-    "festival": ("축제", ("축제", "페스티벌", "불꽃", "등불", "빛축제", "이벤트", "크리스마스", "핼러윈", "벚꽃")),
-    "craft": ("체험", ("체험", "공방", "원데이", "만들기", "클래스", "워크숍", "즐길거리")),
-    "shopping": ("쇼핑·마켓", ("쇼핑", "팝업", "마켓", "장터", "플리마켓", "아울렛")),
-}
-# A memory fact counts as taste only when it is about liking or leisure (finance principles also say 역사·전통).
-TASTE_CUES = ("취향", "좋아", "즐기", "즐겨", "관람", "여가", "취미", "주말", "데이트", "경험 소비", "가보고")
 SEOUL_TAGS = {"전시/미술": ("art",), "클래식": ("music",), "콘서트": ("music",), "국악": ("music", "history"),
               "독주/독창회": ("music",), "뮤지컬/오페라": ("stage",), "연극": ("stage",), "무용": ("stage",),
               "축제-문화/예술": ("festival", "art"), "축제-전통/역사": ("festival", "history"),
@@ -85,12 +57,6 @@ INDOOR_PLACE = ("홀", "극장", "센터", "관", "로비", "층", "B1", "실")
 # Opening hours that leave the weekend out ("월-금 10:30~18:30", "평일"), unless they name a weekend day too.
 WEEKDAYS_ONLY = re.compile(r"평일|월(?:요일)?\s*[-~]\s*금")
 WEEKEND_OPEN = re.compile(r"토|주말|매일|연중|공휴일|일요일|[-~]\s*일(?![가-힣])")
-# Taste sentences: a clause with one of these is a dislike (or unclear), never a liking (Codex review 2026-11-18).
-NEGATIVE = ("싫", "않", "별로", "피하", "꺼리", "질색", "관심 없", "흥미 없", "안 좋아", "안 가", "못 가", "실망")
-# A clause that says the client did not get to it ("전시는 못봤어") tells neither liking nor dislike.
-UNSEEN = re.compile(r"못\s*(?:봤|봐서|보았|본|갔|들어갔|탔)|안\s*(?:봤|갔|들어갔)|지\s*(?:못했|못해|못한)")
-DISLIKED = 0.15
-_CLAUSE = re.compile(r"[,.;!?\n]|(?<=[가-힣])(?:고|지만|는데|며|면서)\s")
 KID_TITLE = ("어린이", "유아", "키즈", "아동", "초등", "청소년", "아기", "그림책", "동요")
 KID_AUDIENCE = re.compile(r"^(?:만?\s*\d+\s*(?:개월|세)\s*(?:~|-)\s*\d+\s*세|미취학|유아|어린이|아동|초등학생(?!\s*이상)|청소년(?!\s*이상))")
 SKIP_TITLE = ("모집", "공모", "공고", "참가자 접수", "수강생", "오디션", "채용")
@@ -108,21 +74,6 @@ class OutingUnavailable(Exception):
     def __init__(self, code: str) -> None:
         super().__init__(code)
         self.code = code
-
-
-@dataclass(frozen=True)
-class Taste:
-    weights: dict[str, float]
-    basis: dict[str, str]            # tag -> the memory sentence (first 80 chars) that named it
-
-    def weight(self, tag: str) -> float:
-        return self.weights.get(tag, NEUTRAL)
-
-    def liked(self) -> list[str]:
-        return [t for t, w in sorted(self.weights.items(), key=lambda kv: -kv[1]) if w >= LIKED]
-
-    def disliked(self) -> list[str]:
-        return [t for t, w in self.weights.items() if w < NEUTRAL]
 
 
 @dataclass(frozen=True)
@@ -147,7 +98,7 @@ class Outcome:
     failures: dict[str, str] = field(default_factory=dict)
     notes: list[str] = field(default_factory=list)
     range_label: str = ""
-    taste: Taste | None = None
+    taste: taste_profile.Profile | None = None
 
 
 # ------------------------------------------------------------------------------------------------------------- dates
@@ -175,44 +126,16 @@ def days_label(days: list[date]) -> str:
 
 # ------------------------------------------------------------------------------------------------------------- taste
 
-def taste_from_memory(facts: list[memory.Fact]) -> Taste:
-    """Tags from the client's own words: every line of the taste topic (what they said of places and outings, mostly
-    in a counsel reply) and the preference facts that talk about liking or leisure. Read clause by clause: a tag in
-    a clause with a negative word ("미술 전시는 싫고", "좋아하지 않아요") is a dislike, never a liking; a clause saying
-    they did not get to it ("전시는 못봤어") counts for neither; a tag both liked and disliked is unclear and stays
-    neutral. Every tag never mentioned is neutral."""
-    liked: dict[str, str] = {}
-    disliked: dict[str, str] = {}
-    for fact in facts:
-        if fact.topic != "taste" and (fact.topic != "preference" or not any(cue in fact.text for cue in TASTE_CUES)):
-            continue
-        for clause in _CLAUSE.split(fact.text):
-            if not clause or not clause.strip() or UNSEEN.search(clause):
-                continue
-            side = disliked if any(n in clause for n in NEGATIVE) else liked
-            for tag, (_, words) in TAGS.items():
-                if any(w in clause for w in words):
-                    side.setdefault(tag, fact.text[:80])
-    weights = {t: LIKED for t in liked if t not in disliked} | {t: DISLIKED for t in disliked if t not in liked}
-    return Taste(weights, {t: (liked.get(t) or disliked[t]) for t in weights})
-
-
-def liked_labels(db: Path) -> list[str]:
-    """The labels of the subjects the client's own words like (`taste_from_memory` over the taste and preference
-    lines), most liked first: coarse words such as "인문·책" that say nothing of the sentences behind them, for a call
-    that may carry no memory text (the Netflix picks). [] when the memory cannot be read or decoded: the hint is
-    optional and must never stop the mail that asked for it (Codex review 2026-11-29)."""
-    try:
-        facts = memory.load(memory.directory(db), private=("taste",))
-    except (OSError, UnicodeError):
-        return []
-    return [TAGS[tag][0] for tag in taste_from_memory(facts).liked()]
+def liked_place(event: Event, taste: taste_profile.Profile) -> str | None:
+    """A place the client said they liked (taste_profile.VENUES) that the event's title or venue names as a word of
+    its own ("리움" is not in "코엑스 아쿠아리움")."""
+    return next((name for name in taste_profile.venues_in(f"{event.title} {event.place}") if name in taste.places), None)
 
 
 def event_tags(event: Event) -> tuple[str, ...]:
     tags = list(SEOUL_TAGS.get(event.category, ())) if event.source == "seoul" else \
         list(TOUR_TAGS.get(event.category[:4], ()))
-    for tag, (_, words) in TAGS.items():
+    for tag, (_, words) in taste_profile.TAGS.items():
         if tag not in tags and any(w in event.title for w in words):
             tags.append(tag)
     return tuple(tags)
@@ -389,7 +312,7 @@ def provinces_to_read(scope: Range) -> list[str]:
 
 # ----------------------------------------------------------------------------------------------------------- scoring
 
-def rank(events: list[Event], *, days: list[date], weather: list[DayWeather], taste: Taste, scope: Range,
+def rank(events: list[Event], *, days: list[date], weather: list[DayWeather], taste: taste_profile.Profile, scope: Range,
          home: tuple[float, float] | None, airways_sensitive: bool, top: int = 3,
          recent: set[str] = frozenset()) -> Outcome:
     """Filter and score. `recent` holds pick keys sent within REPEAT_DAYS (never repeated)."""
@@ -442,7 +365,7 @@ def _ruled_out(event: Event, days: list[date], scope: Range, recent: set[str]) -
     return None
 
 
-def _score(event: Event, days: list[date], by_day: dict[date, DayWeather], taste: Taste,
+def _score(event: Event, days: list[date], by_day: dict[date, DayWeather], taste: taste_profile.Profile,
            home: tuple[float, float] | None, airways_sensitive: bool) -> Pick | None:
     is_outdoor = outdoor(event)
     fits: list[tuple[float, date]] = []
@@ -464,9 +387,11 @@ def _score(event: Event, days: list[date], by_day: dict[date, DayWeather], taste
         return None
     fit, day = max(fits, key=lambda f: (f[0], -days.index(f[1])))
     tags = event_tags(event)
-    liked = [t for t in tags if taste.weight(t) >= LIKED]
-    tags = tuple(liked + [t for t in tags if t not in liked])   # The lead tag (label, variety) is a liked one.
-    taste_factor = max([taste.weight(t) for t in tags] or [NEUTRAL]) + EXTRA_LIKED * max(0, len(liked) - 1)
+    liked = sorted((t for t in tags if taste.weight(t) >= taste_profile.LIKED), key=lambda t: -taste.weight(t))
+    tags = tuple(liked + [t for t in tags if t not in liked])   # The lead tag (label, variety) is the most liked one.
+    place = liked_place(event, taste)
+    taste_factor = (max([taste.weight(t) for t in tags] or [taste_profile.NEUTRAL])
+                    + EXTRA_LIKED * (max(0, len(liked) - 1) + (place is not None)))
     km = _km(home, event)
     distance = UNKNOWN_DISTANCE if km is None else 1 / (1 + km / DISTANCE_KM)
     span = (event.end - event.start).days
@@ -476,14 +401,17 @@ def _score(event: Event, days: list[date], by_day: dict[date, DayWeather], taste
     score = (taste_factor * fit * distance * (ENDING if ending else 1.0) * (KIDS if kids else 1.0)
              * (STANDING if standing else 1.0))
     return Pick(event, round(score, 4), day, tags, is_outdoor, km,
-                tuple(_reasons(event, liked, is_outdoor, day, by_day, days, km, ending, kids, standing)), kids)
+                tuple(_reasons(event, liked, is_outdoor, day, by_day, days, km, ending, kids, standing, place)), kids)
 
 
 def _reasons(event: Event, liked: list[str], is_outdoor: bool, day: date, by_day: dict[date, DayWeather],
-             days: list[date], km: float | None, ending: bool, kids: bool, standing: bool = False) -> list[str]:
+             days: list[date], km: float | None, ending: bool, kids: bool, standing: bool = False,
+             place: str | None = None) -> list[str]:
     lines = []
     if liked:
-        lines.append("좋아하시는 " + "·".join(TAGS[t][0] for t in liked[:2]))
+        lines.append("좋아하시는 " + "·".join(taste_profile.TAGS[t][0] for t in liked[:2]))
+    if place:
+        lines.append(f"좋았다고 하신 {place}")
     w = by_day.get(day)
     weekday = WEEKDAYS_KO[day.weekday()]
     if is_outdoor:
@@ -596,11 +524,11 @@ def to_dict(outcome: Outcome) -> dict[str, Any]:
         "days": [d.isoformat() for d in outcome.days], "range": outcome.range_label,
         "weather": [{"day": w.day.isoformat(), "sky": w.sky, "pop": w.pop, "tmin": w.tmin, "tmax": w.tmax,
                      "air": w.air, "air_failed": "air" in outcome.failures, "source": w.source} for w in outcome.weather],
-        "taste": [TAGS[t][0] for t in outcome.taste.liked()] if outcome.taste else [],
+        "taste": [taste_profile.TAGS[t][0] for t in outcome.taste.liked()] if outcome.taste else [],
         "picks": [{"title": p.event.title, "source": p.event.source, "id": p.event.id, "start": p.event.start.isoformat(),
                    "end": p.event.end.isoformat(), "place": p.event.place, "district": p.event.district,
                    "fee": p.event.fee, "hours": p.event.hours, "link": p.event.link, "day": p.day.isoformat(),
-                   "kind": TAGS[p.tags[0]][0] if p.tags else "행사", "tags": list(p.tags), "outdoor": p.outdoor,
+                   "kind": taste_profile.TAGS[p.tags[0]][0] if p.tags else "행사", "tags": list(p.tags), "outdoor": p.outdoor,
                    "km": None if p.km is None else round(p.km, 1), "score": p.score, "reasons": list(p.reasons)}
                   for p in outcome.picks],
         "considered": outcome.considered, "ruled_out": outcome.ruled_out, "failures": outcome.failures,

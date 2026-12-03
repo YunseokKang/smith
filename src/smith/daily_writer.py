@@ -16,7 +16,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from smith import contacts, daily, headless, keep, korean, ledger, memory
+from smith import contacts, daily, headless, keep, korean, ledger, memory, taste_profile
 from smith.payload import check_outbound, mask_identifiers
 
 MODEL = headless.MODEL
@@ -93,7 +93,7 @@ def write_and_record(db: Path, data: dict[str, Any], *, now: datetime, secrets: 
 
     Returns {"prose": dict | None, "problems": [...], "error_code": str | None, "cost_usd"}.
     """
-    facts = memory.load(memory.directory(db))
+    facts = taste_profile.load_shared(memory.directory(db))
     query = " ".join([r.occurrence.label for r in data["reminders"]] + ["선물 취향 좋아하는"])
     chosen = memory.retrieve(facts, query)
     family_notes = notes_by_reminder(data, keep.load_all(db))

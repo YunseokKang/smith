@@ -17,7 +17,7 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from smith import datagokr, holidays, memory, outing, outing_sources, weather
+from smith import datagokr, holidays, memory, outing, outing_sources, taste_profile, weather
 from smith.config import load_config, local_time
 
 DEFAULT_LOCAL_CONFIG = Path("config/smith.local.toml")
@@ -86,10 +86,9 @@ def search(db: Path, config: dict[str, Any], now: datetime, *, words: str = "", 
     rest_days, _ = holidays.cached(holidays.path(db))
     days = outing.weekend(now.date(), rest_days)
     try:
-        facts = memory.load(memory.directory(db), private=("taste",))   # Read here as tag weights only, by code.
-    except (OSError, UnicodeDecodeError):
+        taste = taste_profile.load(memory.directory(db))   # Read here as category weights only, by code.
+    except (OSError, UnicodeError):
         raise outing.OutingUnavailable("memory-unreadable") from None
-    taste = outing.taste_from_memory(facts)
     recent = outing.recent_keys(outing.history_path(db), now.date())
 
     daily = config.get("daily", {})
@@ -151,19 +150,13 @@ def district_named(words: str) -> str | None:
 
 
 def _taste(db: Path) -> int:
+    """The client's own listing of the taste profile (the same as `smith memory taste`)."""
     try:
-        taste = outing.taste_from_memory(memory.load(memory.directory(db), private=("taste",)))
-    except (OSError, UnicodeDecodeError):
+        found = taste_profile.load(memory.directory(db))
+    except (OSError, UnicodeError):
         print("기억 파일을 읽지 못했습니다.")
         return 2
-    if not taste.weights:
-        print("아직 기억된 나들이 취향이 없습니다. 모든 분류를 고르게 봅니다.")
-        return 0
-    for tag in taste.liked():
-        print(f"좋아함 · {outing.TAGS[tag][0]}: \"{taste.basis[tag]}\"")
-    for tag in taste.disliked():
-        print(f"덜 고름 · {outing.TAGS[tag][0]}: \"{taste.basis[tag]}\"")
-    print(f"그 밖의 분류는 중립({outing.NEUTRAL})으로 봅니다.")
+    print("\n".join(taste_profile.render(found)))
     return 0
 
 
