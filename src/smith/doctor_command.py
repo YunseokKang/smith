@@ -127,11 +127,17 @@ def _code_note(command: str, root: Path) -> tuple[str, bool]:
     if at < 0:
         return "runs an unrecognized command", True
     code_root = Path(command[:at].strip('"'))
-    if code_root.resolve() == root.resolve():
-        return "runs this working tree (an edit is live once saved: scripts/deploy.ps1)", True
-    live = _git(code_root, "rev-parse", "--short", "HEAD")
-    if live is None:
-        return f"runs code from {code_root} (not a git checkout?)", True
+    head, live = _git(code_root, "rev-parse", "HEAD"), _git(code_root, "rev-parse", "--short", "HEAD")
+    try:
+        verified = (code_root / ".smith-verified").read_text(encoding="ascii").strip()
+    except (OSError, UnicodeDecodeError):
+        verified = None
+    # The marker says a deploy installed and tested this commit there, wherever doctor itself runs from: without it
+    # the folder is a working tree (review 2026-12-03: doctor run from the live checkout called it one).
+    if head is None or verified != head:
+        if code_root.resolve() == root.resolve():
+            return "runs this working tree (an edit is live once saved: scripts/deploy.ps1)", True
+        return f"runs code from {code_root} that scripts/deploy.ps1 has not verified", True
     # The live checkout is a worktree of this repository, so it knows `main`.
     behind = _git(code_root, "rev-list", "--count", "HEAD..main")
     return f"runs {live} from {code_root}" + (f", {behind} commit(s) behind main" if behind not in (None, "0") else ""), False
