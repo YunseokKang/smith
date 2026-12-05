@@ -17,6 +17,13 @@ class TidyTest(unittest.TestCase):
             with self.subTest(text=double):
                 self.assertEqual(korean.tidy(double), single)
 
+    def test_unlink_drops_an_opening_connective_only(self):
+        for before, after in (("다만 주연이 아니라 조연이에요.", "주연이 아니라 조연이에요."), ("하지만, 괜찮아요.", "괜찮아요."),
+                              ("- 그래서 운동이 먼저예요.", "- 운동이 먼저예요."), ("2. 또한 물을 드세요.", "2. 물을 드세요."),
+                              ("다만이라는 말은 남아요.", "다만이라는 말은 남아요."), ("운동이 먼저, 다만 천천히.", "운동이 먼저, 다만 천천히.")):
+            with self.subTest(text=before):
+                self.assertEqual(korean.unlink(before), after)
+
     def test_single_passives_and_other_verbs_are_left_alone(self):
         text = "종목을 보여 드립니다. 보여줍니다. 만들어집니다. 이루어진 계획은 되어야 합니다. 여겨집니다."
         self.assertEqual(korean.tidy(text), text)

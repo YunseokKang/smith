@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from pathlib import Path
 
-from smith import health, health_qa, headless
+from smith import health, health_qa, health_writer, headless
 
 try:
     from test_health_letter import CONFIG, RAW
@@ -34,6 +34,18 @@ class QATests(unittest.TestCase):
         self.assertIsNone(self.ctx["wearable"]["last_7_days"])             # No Fitbit days stored.
         self.assertNotIn("s p.1", str(self.ctx))
 
+    def test_a_question_without_a_letter_gets_the_ledger_of_what_it_asks_about(self):
+        # A muscle question on a vitamin week was answered "근육량 수치는 받은 기록에 없어서" (counsel 2026-12-05): with no
+        # letter, the question's words pick the topic, and an item it names outside that topic joins the items.
+        ctx = health_qa.context(self.db, CONFIG, None, now=NOW, tz="Asia/Seoul", query="요산이 높고 체중도 늘었는데 LDL은 괜찮아?")
+        self.assertEqual(ctx["letter"]["topic"], "요산·체중")
+        self.assertTrue({"uric_acid", "weight", "ldl"} <= {i["code"] for i in ctx["items"]})
+        self.assertEqual([i["code"] for i in ctx["items"]].count("ldl"), 1)
+        lower = health_qa.context(self.db, CONFIG, None, now=NOW, tz="Asia/Seoul", query="요산이랑 체중, ldl은?")   # Any case.
+        self.assertIn("ldl", {i["code"] for i in lower["items"]})
+        # A letter's own topic stays the letter's, whatever the reply asks.
+        self.assertEqual(health_qa.context(self.db, CONFIG, SNAPSHOT, now=NOW, tz="Asia/Seoul", query="요산은?")["letter"]["topic"], "혈관·콜레스테롤")
+
     def test_danger_symptom_is_answered_by_code_without_a_model(self):
         calls = []
         result = health_qa.answer(self.db, self.ctx, "어제부터 가슴 통증이 있고 숨이 차요. 운동해도 되나요?", now=NOW, received_at=NOW,
@@ -53,8 +65,11 @@ class QATests(unittest.TestCase):
                     "remember": ["나는 10월에 안과에서 안압을 재측정해 16으로 정상이었다", "아내는 혈압약을 먹는다"]}
         result = health_qa.answer(self.db, self.ctx, "LDL이 왜 올랐나요?", now=NOW, received_at=NOW, history=[], secrets=[],
                                   tz="Asia/Seoul", caller=caller)
-        self.assertEqual(result["text"], "나쁜 콜레스테롤은 2021년 118에서 152로 올라 범위 밖입니다.\n\n이번 주는 귀리 아침을 주 5일 이어 가십시오.")
-        self.assertEqual(len(result["problems"]), 3)                        # Diagnosis, dose, link dropped.
+        # The diagnosis stays with code's caution under the answer (client decision 2026-12-05); the dose with a figure
+        # not in the input and the link are dropped.
+        self.assertEqual(result["text"], "나쁜 콜레스테롤은 2021년 118에서 152로 올라 범위 밖입니다. 고지혈증 질환입니다.\n\n"
+                                         "이번 주는 귀리 아침을 주 5일 이어 가십시오.\n\n유의사항: " + health_writer.CAUTIONS["diagnosis"])
+        self.assertEqual(len(result["problems"]), 2)
         self.assertEqual(result["remember"], [])                             # Never the shared memory...
         self.assertEqual(result["noted"], ["나는 10월에 안과에서 안압을 재측정해 16으로 정상이었다"])   # ...the health notes, first person only.
         notes = (health.path(self.db) / "client-notes.md").read_text(encoding="utf-8")

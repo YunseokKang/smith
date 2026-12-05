@@ -14,3 +14,4 @@
 | [BUG-2026-010](BUG-2026-010-counsel-promised-to-keep-taste-it-did-not-keep.md) | 상담이 취향 피드백을 반영하겠다고 답하고 절반만 저장했고(미완성 문장 누락, 정정 안 됨), 주말 나들이 추천은 그 기억을 읽지 못함 | 2026-11-21 | 공유 기억 주제 `taste`(고객 문장 그대로), 상담의 바로잡기, 나들이 취향 읽기 연결, `counsel-answer-v5` |
 | [BUG-2026-011](BUG-2026-011-insight-card-leaned-on-a-hidden-field.md) | '눈여겨볼 변화' 카드가 메일에 없는 본문에 기대어 맥락 없이 발송됨(첫 독자는 본문까지 읽었고, 재작성이 더한 둘째 문장은 카드에서 잘림) | 2026-11-25 | 첫 독자가 메일에 보이는 글만 읽음, `missing_context`(`reader-v5`), "카드 하나만 읽어도"(`narrative-v49`) |
 | [BUG-2026-012](BUG-2026-012-letter-wider-than-phone-at-large-font.md) | 큰 글자 설정의 폰에서 레터가 화면보다 넓어져 오른쪽이 잘림(두 사람 몫이 붙은 범례 항목이 한 줄로 묶임, 표 칸·타일 금액도) | 2026-11-30 | 범례 항목별 줄, inline-block의 `nowrap` 제거, 표 칸 기준, 타일 금액 두 조각, `scripts/phone_fit.py` |
+| [BUG-2026-013](BUG-2026-013-counsel-muscle-answer-cut-and-without-inbody.md) | 근육량 상담 답이 결론 문장 삭제로 "다만"부터 시작했고, 그 주 레터 주제만 받아 입력한 인바디 근육량을 "기록에 없다"고 함 | 2026-12-05 | 질문 답의 진단·약 문장은 남기고 유의사항, 버린 문장 뒤 접속어 정리, 질문으로 건강 주제·항목 고르기 |

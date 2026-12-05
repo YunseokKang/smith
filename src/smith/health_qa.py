@@ -91,17 +91,30 @@ def answerer(db: Path, config: dict[str, Any], *, now: datetime, tz: str, secret
     return call
 
 
-def context(db: Path, config: dict[str, Any], stored: dict[str, Any] | None, *, now: datetime, tz: str) -> dict[str, Any]:
+def context(db: Path, config: dict[str, Any], stored: dict[str, Any] | None, *, now: datetime, tz: str,
+            query: str = "") -> dict[str, Any]:
     """The thread's material: the letter's snapshot (as sent) and the ledger behind its topic as it is now, the
     wearable's last two weeks, the regimen and routine. Everything that leaves here is already masked by
-    `health_letter.payload`."""
+    `health_letter.payload`.
+
+    With no letter (`stored` None, a counsel question) the topic is the one `query` is about, the week's only when it
+    names none; every recorded item `query` names joins the items, in the topic or not (health design §8: "질문 관련
+    항목")."""
     folder = health.path(db)
     today = local_time(now, tz).date()
     ledger_data = health.load(folder)
     topic = (stored or {}).get("topic")
-    data = health_letter.assemble(ledger_data, config, day=today, today=today, topic=topic if topic in health_letter.TOPICS else None,
+    if topic not in health_letter.TOPICS:
+        topic = health_letter.topic_for_text(query) if stored is None and query else None
+    data = health_letter.assemble(ledger_data, config, day=today, today=today, topic=topic,
                                   fitbit=fitbit.weekly_summary(folder, today - timedelta(days=7), today - timedelta(days=1)),
                                   client=health_log.inputs(folder, today))
+    recorded = sorted({o.code for o in ledger_data.observations})
+    for code in health_letter.codes_named(query, recorded) if query else []:
+        if code not in data["topic"]["codes"]:
+            status = health_letter.item_status(ledger_data, code)
+            if status is not None:
+                data["items"].append(status)
     payload = health_letter.payload(data)
     prose = (stored or {}).get("prose") or {}
     letter = {"week": (stored or {}).get("week_key"), "day": (stored or {}).get("day"), "topic": data["topic"]["label"],
@@ -168,27 +181,32 @@ def answer(db: Path, ctx: dict[str, Any], question_text: str, *, now: datetime, 
                 health.add_constraint(health.path(db), fact, since=on.isoformat(), source="메일 답장")
             except health.HealthError:
                 pass   # Another write holds the lock; the note file keeps the statement and the next reply will retry.
-    return {"text": kept, "follow_up": follow_up, "remember": [], "memos": [], "problems": problems, "emergency": False,
-            "noted": noted[:3], "logged": logged}
+    return {"text": health_writer.with_cautions(kept), "follow_up": follow_up, "remember": [], "memos": [], "problems": problems,
+            "emergency": False, "noted": noted[:3], "logged": logged}
 
 
 def _verify(raw: str, allowed: set[str], resolved: list[str], banned: set[str] | None = None) -> tuple[str, list[str]]:
-    """Sentence by sentence: a sentence with a number not in the input, forbidden coach wording, a link, a resolved
-    finding or a food the client ruled out (when it suggests eating it) is dropped; paragraphs are kept."""
+    """Sentence by sentence: a sentence with a number not in the input, a promise (완치, 보장), a link, a resolved
+    finding or a food the client ruled out (when it suggests eating it) is dropped; diagnosis or medicine wording stays
+    and the answer carries a caution for it (client decision 2026-12-05). Paragraphs are kept, and the sentence after a
+    dropped one loses an opening connective that pointed back at it."""
     problems: list[str] = []
     paragraphs = []
+    after_drop = False
     for paragraph in re.split(r"\n\s*\n|\n", korean.tidy(health_writer._clean(raw, MAX_ANSWER_CHARS))):
         kept = []
         for sentence in re.split(r"(?<=[.!?])\s+", paragraph.strip()):
             if not sentence:
                 continue
-            problem = health_writer._problem(sentence, allowed, resolved)
+            problem = health_writer._problem(sentence, allowed, resolved, advice=False)
             if not problem and banned and health_letter.violates(sentence, banned) and _suggests_eating(sentence):
                 problem = "names a food the client ruled out"
             if problem:
                 problems.append(f"{problem}: {sentence[:40]}")
+                after_drop = True
                 continue
-            kept.append(sentence)
+            kept.append(korean.unlink(sentence) if after_drop else sentence)
+            after_drop = False
         if kept:
             paragraphs.append(" ".join(kept))
     return "\n\n".join(paragraphs), problems

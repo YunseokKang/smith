@@ -271,6 +271,35 @@ def plain(code: str) -> str:
     return PLAIN.get(code, health.label(code))
 
 
+def _names(code: str) -> set[str]:
+    """The words a client may call an item by: its plain name and ledger label, each with and without the bracket."""
+    found: set[str] = set()
+    for label in (plain(code), health.label(code)):
+        found |= {part.strip() for part in re.split(r"[()]", label)}
+    return {word.casefold() for word in found if len(word) >= 2}
+
+
+def codes_named(text: str, codes: Any) -> list[str]:
+    """The item codes among `codes` whose name `text` uses ("근육량이 너무 낮은데" names muscle_mass; "ldl" names LDL)."""
+    text = text.casefold()
+    return [code for code in codes if any(word in text for word in _names(code))]
+
+
+def topic_for_text(text: str) -> str | None:
+    """The topic a question is about, read from its words (the item names, the topic's own label words and its genetics
+    words), or None when it names none of them. A question asked outside a health letter gets this topic's ledger,
+    not the week's: a question about muscle on a vitamin week was answered without the muscle figures (counsel
+    2026-12-05). A tie goes to the topic listed first."""
+    text = text.casefold()
+
+    def score(spec: dict[str, Any]) -> int:
+        words = {w for code in spec["codes"] for w in _names(code)} | {w.casefold() for w in (*spec["label"].split("·"), *spec["genetics"])}
+        return sum(1 for word in words if len(word) >= 2 and word in text)
+    scores = {key: score(spec) for key, spec in TOPICS.items()}
+    best = max(scores, key=lambda key: scores[key])
+    return best if scores[best] else None
+
+
 def banned_words(constraints: list[str]) -> set[str]:
     """The food words no suggestion may carry, from the client's constraints ("생선 알레르기" rules out 생선·고등어·…)."""
     found: set[str] = set()

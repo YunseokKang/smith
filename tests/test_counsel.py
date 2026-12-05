@@ -9,7 +9,7 @@ from contextlib import closing
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
-from smith import contacts, counsel, gmail, headless, health_qa, keep, ledger, memory, qa, reader, sources, weather
+from smith import contacts, counsel, gmail, headless, health_qa, health_writer, keep, ledger, memory, qa, reader, sources, weather
 from smith.config import load_config
 from smith.importer import parse_import
 
@@ -135,7 +135,7 @@ class CounselPipelineTests(unittest.TestCase):
 
     def test_answer_reads_the_routed_stores_only_and_checks_the_letter(self):
         letter = ("팀장 제안을 두고 마음이 오가는 게 느껴져요.\n\n10월 6일에 쓰신 메모처럼 사람 관리가 걱정이지만 배울 기회이기도 해요. "
-                  "3년쯤 지나면 선택지가 달라질 거예요. LDL 콜레스테롤이 160이라 걱정이에요. 복용을 시작하세요. "
+                  "3년쯤 지나면 선택지가 달라질 거예요. LDL 콜레스테롤이 160이라 걱정이에요. 완치됩니다. "
                   "자세한 건 https://x.y 참고하세요 [R3]. 받아들이는 쪽의 반대급부는 시간이에요. 지금 현금은 1,000만 원이에요. "
                   "순자산은 99억 원이고 매달 777만 원이 남아요.")
         output = {"answer": letter, "follow_up": ["팀장이 되면 보상은 어떻게 달라질까요?"],
@@ -164,7 +164,7 @@ class CounselPipelineTests(unittest.TestCase):
         self.assertEqual(result["text"], "팀장 제안을 두고 마음이 오가는 게 느껴져요.\n\n10월 6일에 쓰신 메모처럼 사람 관리가 걱정이지만 "
                                          "배울 기회이기도 해요. 3년쯤 지나면 선택지가 달라질 거예요. 자세한 건 참고하세요. "
                                          "받아들이는 쪽의 반대급부는 시간이에요. 지금 현금은 1,000만 원이에요.")
-        self.assertEqual(len(result["problems"]), 4)   # A health value not in the input, dosing wording, a stray ref, an invented amount.
+        self.assertEqual(len(result["problems"]), 4)   # A health value not in the input, a promise, a stray ref, an invented amount.
         # Only the client's own words are kept as theirs: the coffee, the sleep and the paraphrase came from the model.
         self.assertEqual(result["remember"], [("counsel", "팀장 제안을 받았다")])   # Under the counsel topic, whatever the model said.
         self.assertEqual(result["noted"], [])
@@ -271,10 +271,12 @@ class CounselPipelineTests(unittest.TestCase):
                   "health_statements": ["비타민 D를 매일 두 알 드세요", "저는 요즘 잠을 6시간쯤 자요", "아내는 혈압이 높다",
                                         "저는 요즘 잠을 6시간쯤 자요", "저는 LDL이 177이에요", "저는 담배를 피운다"]}
         result, _ = self.answer([route, output], question=question)
-        # Short item names count as health items in any case; the informal register of a diagnosis, a dose or a
-        # named medicine is caught too; a health value must come from the record or the client's words (160 did,
-        # 100 and 177 did not, whatever other numbers the input holds).
-        self.assertEqual(result["text"], "LDL 콜레스테롤이 160이면 눈여겨볼 값이에요. 3년 뒤를 보세요.")
+        # Short item names count as health items in any case; a health value must come from the record or the client's
+        # words (160 did, 100 and 177 did not, whatever other numbers the input holds). A diagnosis, a dose or a named
+        # medicine stays, in the informal register too, and code's cautions go under the letter (client 2026-12-05).
+        self.assertEqual(result["text"], "당뇨병으로 보여요. 고혈압 같아요. 약을 줄여 보세요. 아스피린을 시작해 보세요. 비타민 D를 두 알 "
+                                         "챙겨 보세요. 아스피린을 드셔 보세요. 타이레놀을 시작해 보세요. LDL 콜레스테롤이 160이면 눈여겨볼 "
+                                         "값이에요. 3년 뒤를 보세요.\n\n유의사항: " + " ".join(health_writer.CAUTIONS.values()))
         # Body facts never; the diabetes was never said; the flipped 않 is not the client's statement; what is kept
         # goes under the counsel topic only.
         self.assertEqual(result["remember"], [("counsel", "팀장 제안은 받기로 했다")])
@@ -283,7 +285,7 @@ class CounselPipelineTests(unittest.TestCase):
         self.assertEqual(result["noted"], ["저는 LDL 콜레스테롤이 160이에요", "약을 먹는 습관이 있다", "저는 요즘 잠을 6시간쯤 자요"])
         self.assertEqual(result["follow_up"], ["다음 검진은 언제가 좋을까요?"])   # A follow-up is checked like the letter.
         _, text = counsel.render(question, result)
-        self.assertNotIn("두 알", text)
+        self.assertEqual(text.count("두 알"), 1)   # The letter's own sentence; no follow-up or note carries the dose.
 
     def test_only_a_whole_statement_of_the_client_is_kept_as_theirs(self):
         cases = [("팀장 제안을 받기로 했다", "팀장 제안을 받기로 했어. 괜찮을까?", True),
@@ -309,7 +311,7 @@ class CounselPipelineTests(unittest.TestCase):
         from smith import reader
         first = {"answer": "이 선택에는 내주는 것이 있어요. 3년쯤 지나면 선택지가 달라질 거예요.", "follow_up": ["다음은요?"],
                  "remember": [], "health_statements": []}
-        rewrite = {"answer": "이 선택에는 기회비용이 따릅니다. 3년쯤 지나면 선택지가 달라질 거예요. 복용을 시작하세요. 자세한 건 [R7] 참고.",
+        rewrite = {"answer": "이 선택에는 기회비용이 따릅니다. 3년쯤 지나면 선택지가 달라질 거예요. 완치됩니다. 자세한 건 [R7] 참고.",
                    "follow_up": [], "remember": [], "health_statements": []}
         notes = [{"path": "p1", "quote": "내주는 것이 있어요", "problem": "unnatural", "why": "직역 비유", "suggestion": "기회비용이 따릅니다"}]
 
@@ -323,7 +325,7 @@ class CounselPipelineTests(unittest.TestCase):
         self.assertEqual([u for u, _, _ in calls], ["counsel-route", "counsel-answer", "counsel-answer-rewrite"])
         sent = json.loads(calls[2][2])
         self.assertEqual((sent["previous_output"]["answer"], sent["reader_notes"][0]["quote"]), (first["answer"], "내주는 것이 있어요"))
-        # The rewrite is adopted, after the same checks (the dosing sentence and the stray ref are gone).
+        # The rewrite is adopted, after the same checks (the promise and the stray ref are gone).
         self.assertEqual(result["text"], "이 선택에는 기회비용이 따릅니다. 3년쯤 지나면 선택지가 달라질 거예요. 자세한 건 참고.")
         self.assertEqual((result["reading"]["outcome"], result["reading"]["notes"], result["reading"]["kinds"]), ("rewritten", 1, ["unnatural"]))
         self.assertEqual(result["follow_up"], ["다음은요?"])   # The other fields stay from the first letter.
@@ -351,7 +353,7 @@ class CounselPipelineTests(unittest.TestCase):
     def test_lists_survive_the_checks_and_render_as_lists(self):
         letter = ("득실을 따져보면 근력 운동을 해야 할 이유가 훨씬 큽니다.\n\n- A루틴: 레그프레스, 체스트프레스, 플랭크(30초)\n"
                   "- B루틴: 고블릿 스쿼트, 랫풀다운\n- 공통 마무리(5분): 턱 당기기(10회)\n\n1. 1~2회차: 가장 가벼운 무게로 1~2세트\n"
-                  "2. 3~4회차: 각 2세트. 복용을 시작하세요.\n3. 5~6회차: 각 3세트\n\n단, 한 가지 예외 조건은 회복 지표입니다.")
+                  "2. 3~4회차: 각 2세트. 완치됩니다.\n3. 5~6회차: 각 3세트\n\n단, 한 가지 예외 조건은 회복 지표입니다.")
         text, problems = counsel.verify(letter, allowed=set(), resolved=[], banned=set())
         # Lines and blank lines stay; a sentence that fails drops out of its line without taking the line with it.
         self.assertEqual(text, "득실을 따져보면 근력 운동을 해야 할 이유가 훨씬 큽니다.\n\n- A루틴: 레그프레스, 체스트프레스, 플랭크(30초)\n"
@@ -373,6 +375,30 @@ class CounselPipelineTests(unittest.TestCase):
         text, problems = counsel.verify("체지방률은 25.3%예요. 주식 비중은 25.3%예요.", allowed=set(), resolved=[], banned=set(), money=money,
                                         health_allowed={"25.3"} | counsel._COUNTS)
         self.assertEqual((text, len(problems)), ("체지방률은 25.3%예요.", 1))
+
+    def test_medicine_wording_stays_with_a_caution_and_a_drop_leaves_no_dangling_connective(self):
+        # Counsel 2026-12-05: the opening "단백질 보충제는 드셔도 괜찮고, 도움도 됩니다." was dropped and the letter opened on
+        # "다만 주연이 아니라 조연이에요." The client judges: the sentence stays and code's caution goes under the letter.
+        text, problems = counsel.verify("단백질 보충제는 드셔도 괜찮아요. 다만 조연이에요.", allowed=set(), resolved=[], banned=set())
+        self.assertEqual((text, problems), ("단백질 보충제는 드셔도 괜찮아요. 다만 조연이에요.", []))
+        # A sentence still dropped (a promise) takes the next sentence's backward connective with it, across a paragraph.
+        text, problems = counsel.verify("꾸준히 하면 완치됩니다.\n\n- 다만, 운동이 먼저예요. 그래서 주 2회예요.", allowed=set(), resolved=[],
+                                        banned=set())
+        self.assertEqual((text, len(problems)), ("- 운동이 먼저예요. 그래서 주 2회예요.", 1))
+        # A kept medicine sentence still needs its dose from the record or a checked finding (Codex review 2026-12-05, P1).
+        # The coach's small counts lend no dose, and an amount in a medicine sentence is still checked against the ledger.
+        for sentence, kept in (("아스피린을 777mg씩 드세요.", False), ("아스피린은 777mg이 적당해요.", False), ("비타민 D를 1000IU 드세요.", True),
+                               ("아스피린을 90mg씩 드세요.", False), ("약을 줄이면 매달 30만 원이 남아요.", False)):
+            with self.subTest(sentence=sentence):
+                text, _ = counsel.verify(sentence, allowed=set(), resolved=[], banned=set(), money=counsel.ledger_money(None),
+                                         health_allowed={"1000"} | counsel._COUNTS)
+                self.assertEqual(text, sentence if kept else "")
+        self.assertIn(health_writer.CAUTIONS["medicine"], health_writer.with_cautions("아스피린은 1000mg이 적당해요."))
+        output = {"answer": "단백질 보충제는 드셔도 괜찮아요. 근력 운동이 먼저예요.", "follow_up": [], "remember": [], "health_statements": []}
+        call, _ = fake_caller([dict(ROUTE, domains=[]), output])
+        result = counsel.answer(self.db, CONFIG, QUESTION, now=NOW, received_at=NOW, history=[], secrets=[], tz="Asia/Seoul", caller=call)
+        self.assertEqual(result["text"], "단백질 보충제는 드셔도 괜찮아요. 근력 운동이 먼저예요.\n\n유의사항: "
+                                         + health_writer.CAUTIONS["medicine"])
 
     def test_unread_findings_lend_no_health_numbers(self):
         route = {**ROUTE, "domains": [], "web": {"needed": "yes", "subject": "LDL 콜레스테롤 기준", "queries": ["LDL 콜레스테롤 기준치"]}}

@@ -162,6 +162,17 @@ def units(text: str) -> str:
     return _PERCENT.sub("%", _POINTS.sub("%p", text))
 
 
+# A sentence-opening word that points back at the sentence before it.
+_CONNECTIVE = re.compile(r"^(\s*(?:[-•·▪]|\d{1,2}[.)])?\s*)(?:다만|하지만|그런데|그러나|그래서|따라서|그러니까|그러니|그러면|그렇다면|"
+                         r"또한|게다가|반면에|반면|그래도|즉)\s*,?\s+(?=\S)")
+
+
+def unlink(sentence: str) -> str:
+    """`sentence` without an opening connective (다만, 하지만, 그래서, …), for when the check took out the sentence it
+    pointed back at: a letter must not open on "다만 주연이 아니라 조연이에요." (counsel answer 2026-12-05)."""
+    return _CONNECTIVE.sub(r"\1", sentence, count=1)
+
+
 def fixes(text: str) -> list[dict[str, str]]:
     """What `tidy` would change in `text`, as [{"kind", "before", "after"}]."""
     found: list[dict[str, str]] = []

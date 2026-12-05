@@ -531,7 +531,7 @@ def assemble(db: Path, config: dict[str, Any], route_plan: dict[str, Any], quest
             status[domain] = "not asked"
             continue
         try:
-            ctx[domain] = build(db, config, now=now, tz=tz, today=today)
+            ctx[domain] = build(db, config, now=now, tz=tz, today=today, **({"query": query} if domain == "health" else {}))
             status[domain] = "included"
         except (OSError, ValueError, KeyError, sqlite3.Error, ledger.LedgerError, health.HealthError, people.PeopleError) as error:
             status[domain] = f"unavailable: {type(error).__name__}"
@@ -593,8 +593,9 @@ def _finance(db: Path, config: dict[str, Any], *, now: datetime, tz: str, today:
     return context
 
 
-def _health(db: Path, config: dict[str, Any], *, now: datetime, tz: str, today: date) -> dict[str, Any]:
-    ctx = health_qa.context(db, config, None, now=now, tz=tz)
+def _health(db: Path, config: dict[str, Any], *, now: datetime, tz: str, today: date, query: str = "") -> dict[str, Any]:
+    # The question's words pick the ledger topic and items (a muscle question on a vitamin week, 2026-12-05).
+    ctx = health_qa.context(db, config, None, now=now, tz=tz, query=query)
     ctx.pop("letter", None)   # No letter is being replied to.
     return ctx
 
@@ -870,6 +871,8 @@ def answer(db: Path, config: dict[str, Any], question_text: str, *, now: datetim
     refs = [ref for ref in dict.fromkeys(_REF.findall(answer_text)) if ref in links]
     order = {ref: f"R{n}" for n, ref in enumerate(refs, 1)}
     answer_text = _REF.sub(lambda m: f"[{order.get(m.group(1), m.group(1))}]", answer_text)
+    # A medicine or diagnosis sentence the checks kept carries code's caution under the letter (client 2026-12-05).
+    answer_text = health_writer.with_cautions(answer_text)
     links = {order[ref]: links[ref] for ref in refs}
     unchecked, single = ([new for old, new in order.items() if old in prepared[key]] for key in ("unchecked", "single"))
     health_routed = "health" in prepared["plan"]["domains"]
@@ -911,7 +914,7 @@ def answer(db: Path, config: dict[str, Any], question_text: str, *, now: datetim
     # 2026-11-01): a follow-up that loses a sentence to any check is dropped whole.
     follow_up = []
     for item in _list(output.get("follow_up")):
-        checked, lost = verify(item if isinstance(item, str) else "", **checks)
+        checked, lost = verify(item if isinstance(item, str) else "", **checks, keep_advice=False)
         # A suggested question carries no ref: the letter's refs are renumbered and its source list holds only the
         # pages the letter cites, so a ref here would point at another page or at none (Codex review 2026-11-21, P2).
         checked = " ".join(re.sub(r"\s*\[R\d+\]", "", checked).split())
@@ -978,16 +981,20 @@ def _record(db: Path, now: datetime, use_case: str, text: str, outcome: str, *, 
 def verify(raw: str, *, allowed: set[str], resolved: list[str], banned: set[str],
            money: dict[str, set[Decimal]] | None = None, health_allowed: set[str] | None = None,
            food: dict[str, Any] | None = None, public: dict[str, dict[str, set[Decimal]]] | None = None,
-           forecast: dict[str, set[Decimal]] | None = None) -> tuple[str, list[str]]:
-    """Sentence by sentence: diagnosis or dosing wording, a link or contact, or a resolved finding drops the sentence
-    anywhere; a number drops it when the sentence names a health item and the number is not in `health_allowed` (the
+           forecast: dict[str, set[Decimal]] | None = None, keep_advice: bool = True) -> tuple[str, list[str]]:
+    """Sentence by sentence: a promise (완치, 보장), a link or contact, or a resolved finding drops the sentence
+    anywhere; diagnosis or medicine wording stays with `keep_advice` (the letter carries a caution for it,
+    `health_writer.with_cautions`, client decision 2026-12-05) and drops without it (a suggested question, which
+    carries none); a number drops it when the sentence names a health item and the number is not in `health_allowed` (the
     health record, checked findings and the client's own words; `allowed` when not given); an amount or a rate
     written with its unit (4.5억 원, 35%) must round from a ledger figure (`money`, see `ledger_money`), from a figure
     in a finding the sentence cites (`public`, see `public_amounts`) or, right after the words 강수확률 or 습도, from
     the forecast's own value of that kind (`forecast`); a model's own arithmetic or an invented amount does not pass; other sentences may count ("3년쯤"); a food the client ruled out
-    drops it when the sentence suggests eating it. Paragraphs are kept."""
+    drops it when the sentence suggests eating it. Paragraphs are kept, and the sentence after a dropped one loses an
+    opening connective that pointed back at it (`korean.unlink`)."""
     problems: list[str] = []
     lines: list[str] = []
+    after_drop = False
     # Line by line, blank lines kept as paragraph breaks: a list line ("- …", "1. …") stays a line of its own, so the
     # mail renders it as a list (style guide rule 3).
     for line in korean.tidy(_clean(raw, MAX_ANSWER_CHARS, keep_breaks=True)).split("\n"):
@@ -1000,11 +1007,17 @@ def verify(raw: str, *, allowed: set[str], resolved: list[str], banned: set[str]
             if not sentence:
                 continue
             health_item = _HEALTH_ITEM.search(sentence) is not None
-            if health_item:
+            # A medicine, supplement or dose sentence stays now (keep_advice), so its figures must come from the record,
+            # a checked finding or the client, never from the coach's small counts ("아스피린을 90알씩"), and an amount
+            # in it is still checked against the ledger (Codex reviews 2026-12-05, P1).
+            dose = health_writer.MEDICINE.search(sentence) is not None or health_writer.DOSE.search(sentence) is not None
+            if health_item or dose:
                 pool = allowed if health_allowed is None else health_allowed
+                if dose:
+                    pool = pool - _COUNTS
             else:   # The sentence's own numbers, read as `_problem` reads them ("1,000" is 1000).
                 pool = allowed | {m.replace(",", "") for m in health_writer._NUMBER.findall(sentence)}
-            problem = health_writer._problem(sentence, pool, resolved)
+            problem = health_writer._problem(sentence, pool, resolved, advice=not keep_advice)
             if not problem and not health_item:   # A health item's percentage (체지방률 25.3%) is a health value, not a ledger rate.
                 problem = _amount_problem(sentence, money or ledger_money(None), public, forecast)
             if not problem and banned and health_qa._suggests_eating(sentence) and any(word in sentence for word in banned):
@@ -1016,8 +1029,10 @@ def verify(raw: str, *, allowed: set[str], resolved: list[str], banned: set[str]
                 problem = "suggests a dish the client cannot eat"
             if problem:
                 problems.append(f"{problem}: {sentence[:40]}")
+                after_drop = True
                 continue
-            kept.append(sentence)
+            kept.append(korean.unlink(sentence) if after_drop else sentence)
+            after_drop = False
         if kept:
             lines.append(" ".join(kept))
     return "\n".join(lines).strip(), problems
