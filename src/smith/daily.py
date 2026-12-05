@@ -51,6 +51,10 @@ class Inputs:
     filings: list[tuple[datetime, dict[str, Any]]] = field(default_factory=list)
     # The year's holding tax (FR-53) when a 재산세 or 종부세 date is in the window; None otherwise or on failure.
     holding: dict[str, Any] | None = None
+    # The household's own dates from the ledger (FR-67, deadlines.household); None when the ledger could not be read.
+    deadlines: list[dict[str, Any]] | None = None
+    # Whether the household owns a car (`daily.owns_car`): False drops the 자동차세 lines; None (unset) keeps them.
+    owns_car: bool | None = None
 
 
 def collect(db: Path, config: dict[str, Any], *, now: datetime, day: date | None = None,
@@ -139,7 +143,8 @@ def collect(db: Path, config: dict[str, Any], *, now: datetime, day: date | None
     if any(_HOLDING_LABELS.search(f["label"]) for f in finance_dates(day)):
         holding = _holding(db, config, local_now, now, failures)
     return Inputs(report, events, tasks, book, today_holiday, ahead, failures, events_today, notes, keep.used(keep.directory(db)),
-                  weather_label, address_book, _carried_filings(db), holding=holding)
+                  weather_label, address_book, _carried_filings(db), holding=holding,
+                  deadlines=_deadlines(db, day, local_now, now, failures), owns_car=daily.get("owns_car"))
 
 
 _HOLDING_LABELS = re.compile(r"재산세|종합부동산세")
@@ -157,6 +162,20 @@ def _holding(db: Path, config: dict[str, Any], local_now: datetime, now: datetim
             return report_data.holding_tax_now(conn, profile(config), as_of=local_now, known_at=now)
     except Exception as error:  # noqa: BLE001 - an optional line must never stop the daily mail.
         failures["holding-tax"] = type(error).__name__
+        return None
+
+
+def _deadlines(db: Path, day: date, local_now: datetime, now: datetime,
+               failures: dict[str, str]) -> list[dict[str, Any]] | None:
+    """The household's own dates (FR-67); a failure is recorded, never raised, and the card says the source failed."""
+    from smith import deadlines
+    from smith.payload import load_view
+
+    try:
+        with closing(ledger.connect_read_only(db)) as conn:
+            return deadlines.household(load_view(conn, as_of=local_now, known_at=now), day, AHEAD_DAYS)
+    except Exception as error:  # noqa: BLE001 - an optional line must never stop the daily mail.
+        failures["deadlines"] = type(error).__name__
         return None
 
 
@@ -237,8 +256,13 @@ def assemble(inputs: Inputs, *, day: date, tz: str, now: datetime, airways_sensi
         "routine_reminders": [r for r in due if people.is_routine(r.occurrence)],
         "upcoming": people.upcoming(book, day, AHEAD_DAYS),
         "holidays_ahead": ahead, "long_weekends": holidays.long_weekends(ahead, day),
-        "finance_dates": sorted([{**f, "note": holding_note(f["label"], f["date"].year, inputs.holding)}
-                                 for f in finance_dates(day)] + dividend_dates(inputs.filings, day), key=lambda f: f["date"]),
+        # Statutory periods (the holding-tax lines with the household's estimated bill), dividend pay dates and the
+        # household's own dates from the ledger (FR-67: a label, a date and what to decide, no amount).
+        "finance_dates": sorted([{**f, "note": note, "estimate": note is not None}
+                                 for f in finance_dates(day, owns_car=inputs.owns_car)
+                                 for note in [holding_note(f["label"], f["date"].year, inputs.holding)]]
+                                + dividend_dates(inputs.filings, day)
+                                + [{**d, "ledger": True} for d in inputs.deadlines or []], key=lambda f: f["date"]),
         # Filings the finance event notes carried since yesterday morning: the daily mail names them, no figures.
         "new_filings": [f for at, f in inputs.filings if at >= now - FILINGS_SHOWN],
         "history_events": list(inputs.history_events or []),
@@ -300,13 +324,16 @@ def _same_payment(old: dict[str, Any], new: dict[str, Any]) -> bool:
     return new["corp_name"] == old["corp_name"] and new["rcept_no"] > old["rcept_no"] and gap <= timedelta(days=45)
 
 
-def finance_dates(day: date, ahead: int = AHEAD_DAYS) -> list[dict[str, Any]]:
-    """Dates only (⑦): the next rate meeting inside the window and tax periods open or opening inside it."""
+def finance_dates(day: date, ahead: int = AHEAD_DAYS, *, owns_car: bool | None = None) -> list[dict[str, Any]]:
+    """Dates only (⑦): the next rate meeting inside the window and tax periods open or opening inside it. The car tax
+    is left out only when the household said it has no car; unset is unknown, and an unknown keeps the line."""
     found: list[dict[str, Any]] = []
     meeting = evidence.next_policy_meeting(day)
     if meeting is not None and (meeting - day).days <= ahead:
         found.append({"date": meeting, "label": "한국은행 금통위 (기준금리 결정)", "days": (meeting - day).days})
     for start_month, start_day, end_month, end_day, label in TAX_CALENDAR:
+        if owns_car is False and label.startswith("자동차세"):
+            continue
         for year in (day.year, day.year + 1):
             start, end = date(year, start_month, start_day), date(year, end_month, end_day)
             if end < day or start > day + timedelta(days=ahead):

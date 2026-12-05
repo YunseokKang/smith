@@ -379,7 +379,8 @@ _FILING_WORDS = {"dividend": "배당", "dilution": "증자·사채", "return": "
 def _finance(data: dict[str, Any]) -> str:
     dates = data["finance_dates"]
     filings = data.get("new_filings") or []
-    if not dates and not filings:
+    unread = "deadlines" in (data.get("failures") or {})
+    if not dates and not filings and not unread:
         return ""
     lines = []
     if filings:   # Names only: the figures are in the finance event note (daily design §3.6).
@@ -390,11 +391,16 @@ def _finance(data: dict[str, Any]) -> str:
         when = "오늘" if item["days"] == 0 else f"D-{item['days']}"
         note = f" · {escape(item['note'])}" if item.get("note") else ""
         lines.append(f"{item['date']:%m/%d} {escape(item['label'])} · {when}{note}")
-    lead = ("보유세 금액은 Smith가 계산한 예상액이고, 판단은 재무 메일에서 다룹니다." if any(i.get("note") for i in dates)
-            else "날짜만 적습니다. 금액과 판단은 재무 메일에서 다룹니다.")
+    lead = ("보유세 금액은 Smith가 계산한 예상액이고, 판단은 재무 메일에서 다룹니다." if any(i.get("estimate") for i in dates)
+            else "날짜와 할 일만 적습니다. 금액과 판단은 재무 메일에서 다룹니다.")
+    foot = "세금 일정은 통상 일정이며 그해 고지서로 확인하십시오."
+    if any(i.get("ledger") for i in dates):
+        foot += " 만기·마감은 원장에 적힌 날짜입니다."
+    if unread:
+        foot += " 오늘은 원장을 읽지 못해 우리 집 만기는 빠졌습니다."
     return _card("재무 날짜", lead,
                  "".join(f'<div style="font-size:14px;line-height:1.7;color:{BODY}">{line}</div>' for line in lines)
-                 + f'<div style="font-size:12px;color:{MUTED};margin-top:6px">세금 일정은 통상 일정이며 그해 고지서로 확인하십시오.</div>')
+                 + f'<div style="font-size:12px;color:{MUTED};margin-top:6px">{foot}</div>')
 
 
 def _text(data: dict[str, Any], prose: dict[str, Any], subject: str) -> str:

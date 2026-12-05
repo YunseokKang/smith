@@ -36,7 +36,7 @@ KNOWN_KEYS = {
     # The daily-routine mail (daily design §2, §3.1, §7): schedule, news topics, the district for weather and the
     # household's airway sensitivity that moves air-quality and pollen cautions one grade earlier.
     "daily": {"enabled", "time", "weekdays", "news_count", "news_topics", "news_interests", "airways_sensitive", "weather",
-              "contact_reminders"},
+              "contact_reminders", "owns_car"},
     # The weekly health letter (health design §3, §9): the Sunday plan, the optional midweek check, the rotation
     # of topics and the client's priority goals shown on the dashboard line.
     "health": {"enabled", "weekday", "time", "topics", "goals", "midweek"},
@@ -385,7 +385,7 @@ def _check_daily(daily: object) -> None:
     dust-forecast region, a pollen area code, the words that make a warning relevant)."""
     if not isinstance(daily, dict):
         raise ValueError("daily must be a table")
-    for key in ("enabled", "airways_sensitive"):
+    for key in ("enabled", "airways_sensitive", "owns_car"):
         if not isinstance(daily.get(key, False), bool):
             raise ValueError(f"daily.{key} must be a boolean")
     clock = daily.get("time", "06:00")

@@ -450,12 +450,13 @@ class DailyNoteTests(unittest.TestCase):
         from smith import daily_html
 
         card = daily_html._finance({"new_filings": [], "finance_dates": [
-            {"date": day(2026, 12, 1), "label": "종합부동산세 납부 시작", "days": 11, "note": "우리 집은 대상 아님"}]})
+            {"date": day(2026, 12, 1), "label": "종합부동산세 납부 시작", "days": 11, "note": "우리 집은 대상 아님",
+             "estimate": True}]})
         self.assertIn("종합부동산세 납부 시작 · D-11 · 우리 집은 대상 아님", card)
         self.assertIn("보유세 금액은 Smith가 계산한 예상액", card)
         plain = daily_html._finance({"new_filings": [], "finance_dates": [
             {"date": day(2026, 11, 26), "label": "한국은행 금통위", "days": 6}]})
-        self.assertIn("날짜만 적습니다", plain)
+        self.assertIn("날짜와 할 일만 적습니다", plain)
 
 
 if __name__ == "__main__":
